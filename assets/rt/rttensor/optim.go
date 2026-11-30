@@ -86,27 +86,31 @@ func (o *Optimizer) Step() {
 		if o.m[i] != nil && o.m[i].dev() != dev {
 			rt.Raise("RuntimeError", "%s：参数在创建优化器之后被移到了 %s；请先 model.to(...)，再创建优化器", o.kind, dev.name())
 		}
+		p32 := p.f32()
+		g32 := p.grad.f32()
 		switch o.kind {
 		case "SGD":
 			if o.momentum != 0 && o.m[i] == nil {
-				// 第一步：缓冲区从梯度开始（与 PyTorch 相同）
 				o.m[i] = full(dev, p.shape, 0)
-				dev.sgd(p.st, p.grad.st, o.m[i].st, p.n, float32(o.lr), 0, float32(o.wd), true)
-				continue
+				dev.sgd(p32.st, g32.st, o.m[i].st, p.n, float32(o.lr), 0, float32(o.wd), true)
+			} else {
+				var buf *storage
+				if o.m[i] != nil {
+					buf = o.m[i].st
+				}
+				dev.sgd(p32.st, g32.st, buf, p.n, float32(o.lr), float32(o.momentum), float32(o.wd), o.momentum != 0)
 			}
-			var buf *storage
-			if o.m[i] != nil {
-				buf = o.m[i].st
-			}
-			dev.sgd(p.st, p.grad.st, buf, p.n, float32(o.lr), float32(o.momentum), float32(o.wd), o.momentum != 0)
 		default:
 			if o.m[i] == nil {
 				o.m[i], o.v[i] = full(dev, p.shape, 0), full(dev, p.shape, 0)
 			}
 			bc1 := 1 - math.Pow(o.b1, float64(o.steps))
 			bc2 := 1 - math.Pow(o.b2, float64(o.steps))
-			dev.adam(p.st, p.grad.st, o.m[i].st, o.v[i].st, p.n, float32(o.lr), float32(o.b1), float32(o.b2),
+			dev.adam(p32.st, g32.st, o.m[i].st, o.v[i].st, p.n, float32(o.lr), float32(o.b1), float32(o.b2),
 				float32(o.eps), float32(o.wd), float32(bc1), float32(bc2), o.decoupled)
+		}
+		if p.st.dtype != DTypeF32 {
+			p.copyData(p32)
 		}
 	}
 }
@@ -141,7 +145,10 @@ func (o *Optimizer) String() string {
 
 // ===== 保存与读取 =====
 
-const fileMagic = "AETHERT1"
+const (
+	fileMagic   = "AETHERT1"
+	fileMagicV2 = "AETHERT2"
+)
 
 // Save 把名字到张量的字典保存到文件（例如 model.state_dict()）。
 // 格式：魔数、张量个数，然后每个张量依次为名字、维数、各维长度、float32 数据（小端）。
@@ -156,7 +163,7 @@ func Save(d *rt.Dict[string, *Tensor], path string) {
 			err = binary.Write(w, binary.LittleEndian, v)
 		}
 	}
-	w.WriteString(fileMagic)
+	w.WriteString(fileMagicV2)
 	keys := d.Keys().S
 	put(uint32(len(keys)))
 	for _, k := range keys {
@@ -165,11 +172,16 @@ func Save(d *rt.Dict[string, *Tensor], path string) {
 		if err == nil {
 			_, err = w.WriteString(k)
 		}
+		put(uint8(t.st.dtype))
 		put(uint32(len(t.shape)))
 		for _, s := range t.shape {
 			put(uint64(s))
 		}
-		put(t.host())
+		if t.st.dtype != DTypeF32 {
+			put(t.host16())
+		} else {
+			put(t.host())
+		}
 	}
 	if err == nil {
 		err = w.Flush()
@@ -194,9 +206,10 @@ func Load(path string) *rt.Dict[string, *Tensor] {
 		rt.Raise("ValueError", "%s 不是有效的张量文件（%s）", path, what)
 	}
 	magic := make([]byte, len(fileMagic))
-	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != fileMagic {
+	if _, err := io.ReadFull(r, magic); err != nil || (string(magic) != fileMagic && string(magic) != fileMagicV2) {
 		bad("文件头不正确")
 	}
+	isV2 := string(magic) == fileMagicV2
 	get := func(v any) {
 		if err := binary.Read(r, binary.LittleEndian, v); err != nil {
 			bad("数据不完整")
@@ -214,6 +227,15 @@ func Load(path string) *rt.Dict[string, *Tensor] {
 		name := make([]byte, nlen)
 		if _, err := io.ReadFull(r, name); err != nil {
 			bad("数据不完整")
+		}
+		dt := DTypeF32
+		if isV2 {
+			var dtByte uint8
+			get(&dtByte)
+			if dtByte > uint8(DTypeBF16) {
+				bad("未知的精度类型")
+			}
+			dt = DType(dtByte)
 		}
 		get(&ndim)
 		if ndim > maxDims {
@@ -233,9 +255,15 @@ func Load(path string) *rt.Dict[string, *Tensor] {
 		if n > 1<<31 {
 			bad("形状过大")
 		}
-		data := make([]float32, n)
-		get(data)
-		d.Set(string(name), fromHost(cpuDev, shape, data))
+		if dt != DTypeF32 {
+			data16 := make([]uint16, n)
+			get(data16)
+			d.Set(string(name), fromHost16(cpuDev, shape, data16, dt))
+		} else {
+			data := make([]float32, n)
+			get(data)
+			d.Set(string(name), fromHost(cpuDev, shape, data))
+		}
 	}
 	return d
 }

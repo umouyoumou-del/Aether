@@ -434,6 +434,7 @@ for step in range(100):
 ```
 
 - **网络层与大模型组件**：`Linear` / `Conv2d` / `BatchNorm` / `GroupNorm` / `LayerNorm` / `RMSNorm` / `SiLU` / `SwiGLU` / `Residual` / `Embedding` / `Dropout` / `LSTM` / `GRU` / `MultiheadAttention` / `CrossAttention` / `RotaryEmbedding`（RoPE） / `GroupedQueryAttention`（GQA + 增量 KV-Cache） / `TransformerEncoderLayer` / `TransformerDecoderLayer` / `ModernTransformerBlock`。
+- **原生 FP16 / BF16 存储与自动混合精度（AMP）**：底层支持 2 字节原生 `float16` / `bfloat16` 存储（CPU `[]uint16`、GPU 打包半精度，内存与显存占用减半；`safetensors` 支持 `dtype="native"` 直接半精度加载；`save`/`load` 支持 `AETHERT2` 半精度持久化），提供 `with tensor.autocast("bfloat16"|"float16"):` 自动混合精度上下文、`tensor.grad_scaler()` 动态损失缩放器，以及 `tensor.half()` / `bfloat16()` / `float()` 与 `Module.half()` / `bfloat16()`（示例：`examples/mixed_precision_demo.ae`）。
 - **TileLang 分块融合层（`tilelang`）**：支持自动对齐张量设备的分块 `gemm`、块级 epilogue 融合的 `linear_act`、`rms_norm_linear` 与支持掩码的在线 Softmax `attention`（Flash Attention），并提供 `nn.TileLinear`、`nn.TileAttention`。
 - **损失函数、初始化、调度器与 EMA**：内置 `CrossEntropyLoss`、`LabelSmoothingCrossEntropy`、`SmoothL1Loss`（Huber）、`KLDivLoss`、`CosineSimilarityLoss`、Xavier/Kaiming/Normal 初始化、`clip_grad_norm_` / `clip_grad_value_`；优化器支持 SGD / Adam / AdamW，配套 `StepLR` / `ExponentialLR` / `CosineAnnealingLR` / `LinearLR` / `WarmupCosineLR` / `OneCycleLR` / `ReduceLROnPlateau` 与权重指数滑动平均 `EMA`；支持模型保存与读取（含 safetensors、int8 权重）。
 - **示例**：`examples/deep_learning.ae`（多层感知机）、`examples/cnn.ae`（卷积网络）、`examples/gpt.ae`（会“写唐诗”的小 GPT）、`examples/dl_enhanced_demo.ae`（RoPE + GQA KV-Cache + SwiGLU + WarmupCosineLR + EMA + TileLang 融合综合演示）。

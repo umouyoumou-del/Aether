@@ -9,12 +9,27 @@ class NoGrad:
     @go("Enter") def __enter__(self)
     @go("Exit") def __exit__(self)
 
+@go("*rttensor.AutocastCtx")
+class Autocast:
+    @go("Enter") def __enter__(self)
+    @go("Exit") def __exit__(self)
+
+@go("*rttensor.GradScaler")
+class GradScaler:
+    @go("Scale") def scale(self, loss: Tensor) -> Tensor
+    @go("Step") def step(self, optimizer: any) -> bool
+    @go("Update") def update(self)
+    @go("GetScale") def get_scale(self) -> float
+    @go("IsEnabled") def is_enabled(self) -> bool
+
 @go("*rttensor.Tensor")
 class Tensor:
     # ===== 基本信息 =====
     @go("Shape") prop shape -> list[int]
     @go("Ndim") prop ndim -> int
     @go("DeviceName") prop device -> str
+    @go("DTypeName") prop dtype -> str
+    @go("Nbytes") def nbytes(self) -> int
     @go("RequiresGrad") prop requires_grad -> bool
     @go("IsLeaf") prop is_leaf -> bool
     @go("Grad") prop grad -> Tensor?
@@ -40,6 +55,10 @@ class Tensor:
     @go("Cpu") def cpu(self) -> Tensor
     @go("Gpu") def gpu(self) -> Tensor
     @go("Gpu") def cuda(self) -> Tensor
+    @go("ToDType") def to_dtype(self, dtype: str) -> Tensor
+    @go("Half") def half(self) -> Tensor
+    @go("BFloat16") def bfloat16(self) -> Tensor
+    @go("Float") def float(self) -> Tensor
 
     # ===== 运算符：张量与张量（按形状广播），或张量与数 =====
     @go("Add") def __add__(self, other: Tensor) -> Tensor
@@ -252,6 +271,10 @@ def log_softmax(x: Tensor, dim: int = -1) -> Tensor:
 # with tensor.no_grad(): 中的计算不记录计算图（推理、手动更新参数时使用）
 @go("rttensor.NoGrad") def no_grad() -> NoGrad
 @go("rttensor.IsGradEnabled") def is_grad_enabled() -> bool
+@go("rttensor.Autocast") def autocast(dtype: str = "bfloat16", enabled: bool = true) -> Autocast
+@go("rttensor.IsAutocastEnabled") def is_autocast_enabled() -> bool
+@go("rttensor.AutocastDType") def autocast_dtype() -> str
+@go("rttensor.NewGradScaler") def grad_scaler(init_scale: float = 65536.0, growth_factor: float = 2.0, backoff_factor: float = 0.5, growth_interval: int = 2000, enabled: bool = true) -> GradScaler
 # 计算 f(x) 但不保存 f 内部的中间结果，反向传播时重新计算（用时间换显存；f 中的 dropout 会重现同样的掩码）
 @go("rttensor.Checkpoint") def checkpoint(f: fn(Tensor) -> Tensor, x: Tensor) -> Tensor
 
@@ -288,6 +311,6 @@ def log_softmax(x: Tensor, dim: int = -1) -> Tensor:
 
 # 读取 safetensors 文件（Hugging Face 等发布模型时使用的格式；BF16、F16 转换为 float32，放在默认设备上）。
 # names 给出时只读取这些张量
-@go("rttensor.LoadSafetensors") def load_safetensors(path: str, names: list[str]? = null) -> dict[str, Tensor]
+@go("rttensor.LoadSafetensorsWithDType") def load_safetensors(path: str, names: list[str]? = null, dtype: str? = null) -> dict[str, Tensor]
 # 只读取文件头：每个张量的形状
 @go("rttensor.SafetensorsShapes") def safetensors_shapes(path: str) -> dict[str, list[int]]

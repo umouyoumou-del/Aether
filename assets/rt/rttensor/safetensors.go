@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 
 	"aether/assets/rt"
 )
@@ -73,6 +74,10 @@ func SafetensorsShapes(path string) *rt.Dict[string, *rt.List[int]] {
 // LoadSafetensors 读取 safetensors 文件中的张量，转换为 float32，放在默认设备上。
 // names 给出时只读取这些张量（例如跳过与词嵌入共享的 lm_head）。支持 BF16、F16、F32。
 func LoadSafetensors(path string, names rt.Opt[*rt.List[string]]) *rt.Dict[string, *Tensor] {
+	return LoadSafetensorsWithDType(path, names, rt.Opt[string]{})
+}
+
+func LoadSafetensorsWithDType(path string, names rt.Opt[*rt.List[string]], dtype rt.Opt[string]) *rt.Dict[string, *Tensor] {
 	f, err := os.Open(path)
 	if err != nil {
 		rt.Raise("FileNotFoundError", "无法打开 %s：%v", path, err)
@@ -114,6 +119,22 @@ func LoadSafetensors(path string, names rt.Opt[*rt.List[string]]) *rt.Dict[strin
 		if _, err := f.ReadAt(buf, base+e.Offsets[0]); err != nil {
 			rt.Raise("IOError", "读取 %s 中的 %s 失败：%v", path, name, err)
 		}
+		wantMode := ""
+		if dtype.Ok {
+			wantMode = strings.ToLower(strings.TrimSpace(dtype.V))
+		}
+		if (wantMode == "native" || wantMode == "auto") && (e.DType == "BF16" || e.DType == "F16") {
+			raw16 := make([]uint16, count)
+			for i := range raw16 {
+				raw16[i] = binary.LittleEndian.Uint16(buf[2*i:])
+			}
+			dt := DTypeBF16
+			if e.DType == "F16" {
+				dt = DTypeF16
+			}
+			out.Set(name, fromHost16(defaultDev, e.Shape, raw16, dt))
+			continue
+		}
 		data := cpuBuffer(count)
 		switch e.DType {
 		case "BF16":
@@ -130,7 +151,11 @@ func LoadSafetensors(path string, names rt.Opt[*rt.List[string]]) *rt.Dict[strin
 			}
 		}
 		var t *Tensor
-		if defaultDev == cpuDev {
+		if wantMode == "float16" || wantMode == "fp16" || wantMode == "f16" || wantMode == "half" {
+			t = fromHost16(defaultDev, e.Shape, f32ToU16(data, DTypeF16), DTypeF16)
+		} else if wantMode == "bfloat16" || wantMode == "bf16" {
+			t = fromHost16(defaultDev, e.Shape, f32ToU16(data, DTypeBF16), DTypeBF16)
+		} else if defaultDev == cpuDev {
 			t = &Tensor{shape: append([]int(nil), e.Shape...), n: count, st: &storage{dev: cpuDev, cpu: data}}
 		} else {
 			t = fromHost(defaultDev, e.Shape, data)

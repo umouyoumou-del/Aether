@@ -1,0 +1,64 @@
+# 原生 FP16 / BF16 存储与自动混合精度（AMP + GradScaler）演示
+#
+#     aether run examples/mixed_precision_demo.ae
+import tensor
+import tensor.nn as nn
+import tensor.optim as optim
+from tensor import Tensor
+
+tensor.manual_seed(42)
+
+# 1. 验证原生 FP16 / BF16 存储（字节数直接减半）
+x = tensor.randn(32, 64)
+x_f16 = x.half()
+x_bf16 = x.bfloat16()
+print(f"F32:  dtype={x.dtype}, nbytes={x.nbytes()}")
+print(f"FP16: dtype={x_f16.dtype}, nbytes={x_f16.nbytes()} (节省 50%: {x_f16.nbytes() * 2 == x.nbytes()})")
+print(f"BF16: dtype={x_bf16.dtype}, nbytes={x_bf16.nbytes()} (节省 50%: {x_bf16.nbytes() * 2 == x.nbytes()})")
+
+# 2. 自动混合精度（with tensor.autocast("bfloat16"):）+ GradScaler 训练
+class TinyMLP(nn.Module):
+    fc1: nn.Linear
+    fc2: nn.Linear
+
+    def __init__(self):
+        self.fc1 = nn.Linear(4, 32)
+        self.fc2 = nn.Linear(32, 2)
+
+    def forward(self, inp: Tensor) -> Tensor:
+        return self.fc2(self.fc1(inp).gelu())
+
+model = TinyMLP()
+opt = optim.AdamW(model.parameters(), lr=0.05)
+scaler = tensor.grad_scaler(init_scale=1024.0, growth_interval=10)
+
+data_x = tensor.randn(64, 4)
+data_y = tensor.ones(64, 2)
+
+first_loss = 0.0
+last_loss = 0.0
+amp_dtype_seen = ""
+
+for step in range(40):
+    with tensor.autocast("bfloat16"):
+        pred = model(data_x)
+        if step == 0:
+            amp_dtype_seen = pred.dtype
+        loss = nn.MSELoss()(pred, data_y)
+    if step == 0:
+        first_loss = loss.item()
+    last_loss = loss.item()
+    opt.zero_grad()
+    scaler.scale(loss).backward()
+    scaler.step(opt)
+    scaler.update()
+
+print(f"Autocast 前向激活精度: {amp_dtype_seen}")
+print(f"AMP 混合精度收敛: {last_loss < first_loss * 0.1} (loss: {first_loss:.4f} -> {last_loss:.4f}, scale={scaler.get_scale():.0f})")
+
+# 3. 模型原地转半精度推理（显存/内存减半）
+model.half()
+print(f"模型半精度转换: weight.dtype={model.fc1.weight.dtype}, nbytes={model.fc1.weight.nbytes()}")
+with tensor.no_grad():
+    out_half = model(data_x.half())
+print(f"半精度前向输出形状: {out_half.shape}")

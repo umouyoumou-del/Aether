@@ -29,6 +29,7 @@ from tensor import Tensor
 @go("rttensor.StateDict") def _state_dict(m: any) -> dict[str, Tensor]
 @go("rttensor.LoadStateDict") def _load_state_dict(m: any, state: dict[str, Tensor], strict: bool)
 @go("rttensor.ModuleTo") def _module_to(m: any, device: str)
+@go("rttensor.ModuleToDType") def _module_to_dtype(m: any, dtype: str)
 @go("rttensor.ZeroGrads") def _zero_grads(m: any)
 @go("rttensor.NumParameters") def _num_parameters(m: any) -> int
 @go("rttensor.ModuleRepr") def _module_repr(m: any) -> str
@@ -83,6 +84,18 @@ class Module:
 
     def gpu(self):
         _module_to(self, "gpu")
+
+    def to_dtype(self, dtype: str):
+        _module_to_dtype(self, dtype)
+
+    def half(self):
+        _module_to_dtype(self, "float16")
+
+    def bfloat16(self):
+        _module_to_dtype(self, "bfloat16")
+
+    def float(self):
+        _module_to_dtype(self, "float32")
 
     def zero_grad(self):
         _zero_grads(self)

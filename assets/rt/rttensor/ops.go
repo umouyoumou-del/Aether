@@ -16,6 +16,7 @@ func raiseIndex(i, n int) { rt.Raise("IndexError", "下标 %d 超出范围（长
 
 func binaryRaw(name string, op int, a, b *Tensor) *Tensor {
 	dev := sameDevice(name, a, b)
+	a, b = a.f32(), b.f32()
 	if sameShape(a.shape, b.shape) {
 		out := newTensor(dev, a.shape)
 		dev.binary(op, a.st, b.st, out.st, out.n, nil)
@@ -28,6 +29,7 @@ func binaryRaw(name string, op int, a, b *Tensor) *Tensor {
 }
 
 func unaryRaw(op int, x *Tensor, a, b float32) *Tensor {
+	x = x.f32()
 	out := newTensor(x.dev(), x.shape)
 	x.dev().unary(op, x.st, out.st, x.n, a, b)
 	return out
@@ -276,6 +278,7 @@ func (x *Tensor) Square() *Tensor { return x.Mul(x) }
 
 // sumDim 沿第 dim 维求和。
 func (x *Tensor) sumDim(dim int, keep bool) *Tensor {
+	x = x.f32()
 	dim = normDim(dim, len(x.shape), "sum ")
 	outer, d, inner := splitDim(x.shape, dim)
 	outShape := reducedShape(x.shape, dim, keep)
@@ -300,6 +303,7 @@ func reducedShape(shape []int, dim int, keep bool) []int {
 
 // sumAll 对所有元素求和，结果是零维张量。
 func (x *Tensor) sumAll() *Tensor {
+	x = x.f32()
 	out := newTensor(x.dev(), nil)
 	x.dev().reduce(rSum, x.st, out.st, nil, 1, x.n, 1)
 	return record(out, "sum", []*Tensor{x}, func(g *Tensor) []*Tensor {
@@ -346,6 +350,7 @@ func (x *Tensor) Std(dim rt.Opt[int], keep bool, unbiased bool) *Tensor {
 }
 
 func (x *Tensor) maxMin(op int, dim rt.Opt[int], keep bool) *Tensor {
+	x = x.f32()
 	if x.n == 0 {
 		rt.Raise("ValueError", "不能对空张量求最大/最小值")
 	}
@@ -381,6 +386,7 @@ func (x *Tensor) Argmax(dim rt.Opt[int], keep bool) *Tensor { return x.argMaxMin
 func (x *Tensor) Argmin(dim rt.Opt[int], keep bool) *Tensor { return x.argMaxMin(rMin, dim, keep) }
 
 func (x *Tensor) argMaxMin(op int, dim rt.Opt[int], keep bool) *Tensor {
+	x = x.f32()
 	if x.n == 0 {
 		rt.Raise("ValueError", "不能对空张量求 argmax")
 	}
@@ -436,6 +442,7 @@ func zeroScalar(dev backend) *storage {
 
 // expandTo 把 g 广播为形状 shape（复制数据）。
 func expandTo(g *Tensor, shape []int) *Tensor {
+	g = g.f32()
 	if sameShape(g.shape, shape) {
 		return g
 	}
@@ -529,6 +536,7 @@ func (x *Tensor) Squeeze(dim rt.Opt[int]) *Tensor {
 func (x *Tensor) Permute(dims *rt.List[int]) *Tensor { return x.permute(dims.S) }
 
 func (x *Tensor) permute(dims []int) *Tensor {
+	x = x.f32()
 	nd := len(x.shape)
 	if len(dims) != nd {
 		raiseShape("permute 需要 %d 个维度，得到 %d 个", nd, len(dims))
@@ -588,6 +596,7 @@ func (x *Tensor) T() *Tensor {
 
 // Narrow 取出第 dim 维上 [start, start+length) 的部分（复制数据）。
 func (x *Tensor) Narrow(dim, start, length int) *Tensor {
+	x = x.f32()
 	d := normDim(dim, len(x.shape), "narrow ")
 	size := x.shape[d]
 	if start < 0 {
@@ -648,6 +657,11 @@ func (x *Tensor) Index(i int) *Tensor {
 func Cat(ts *rt.List[*Tensor], dim int) *Tensor { return cat(ts.S, dim) }
 
 func cat(ts []*Tensor, dim int) *Tensor {
+	f32ts := make([]*Tensor, len(ts))
+	for i, t := range ts {
+		f32ts[i] = t.f32()
+	}
+	ts = f32ts
 	if len(ts) == 0 {
 		rt.Raise("ValueError", "cat 至少需要一个张量")
 	}
@@ -710,6 +724,7 @@ func Stack(ts *rt.List[*Tensor], dim int) *Tensor {
 // mm 是带转置与批次步长的矩阵乘法（不记录求导）。
 func mm(a, b *Tensor, ta, tb bool, batch, m, k, n, sa, sb int) *Tensor {
 	dev := sameDevice("矩阵乘法", a, b)
+	a, b = a.f32(), b.f32()
 	var shape []int
 	if batch > 1 || sa != 0 || sb != 0 {
 		shape = []int{batch, m, n}
@@ -723,6 +738,10 @@ func mm(a, b *Tensor, ta, tb bool, batch, m, k, n, sa, sb int) *Tensor {
 
 // Matmul 实现 a @ b：支持一维（向量）、二维（矩阵）和带批次的三维及以上张量。
 func (a *Tensor) Matmul(b *Tensor) *Tensor {
+	if dt, ok := currentAutocast(); ok {
+		a = a.castTo(dt)
+		b = b.castTo(dt)
+	}
 	na, nb := len(a.shape), len(b.shape)
 	switch {
 	case na == 0 || nb == 0:
@@ -821,6 +840,7 @@ func (x *Tensor) softmaxLast(log bool) *Tensor {
 }
 
 func (x *Tensor) softmaxDim(dim int, log bool) *Tensor {
+	x = x.f32()
 	d := normDim(dim, len(x.shape), "softmax ")
 	if d == len(x.shape)-1 {
 		return x.softmaxLast(log)
@@ -841,6 +861,8 @@ func indexOn(idx *Tensor, dev backend) *Tensor {
 
 // pick 取出每一行中 idx 指定的列：out[i] = x[i, idx[i]]。
 func pick(x, idx *Tensor) *Tensor {
+	x = x.f32()
+	idx = idx.f32()
 	if len(x.shape) != 2 {
 		raiseShape("pick 需要二维张量，得到形状 %s", shapeStr(x.shape))
 	}
@@ -917,6 +939,8 @@ func BCE(pred, target *Tensor, reduction string) *Tensor {
 
 // Embedding 按下标取出 weight [V, D] 的行；idx 可以是任意形状，结果的形状是 idx 的形状加上 [D]。
 func Embedding(weight, idx *Tensor) *Tensor {
+	weight = weight.f32()
+	idx = idx.f32()
 	if len(weight.shape) != 2 {
 		raiseShape("embedding 的权重应为 [词表大小, 维数]，得到形状 %s", shapeStr(weight.shape))
 	}
@@ -955,6 +979,7 @@ func (x *Tensor) IndexSelect(idx *Tensor) *Tensor {
 func convOut(in, k, s, p int) int { return (in+2*p-k)/s + 1 }
 
 func im2col(x *Tensor, p *convParams) *Tensor {
+	x = x.f32()
 	cols := newTensor(x.dev(), []int{p.n, p.colRows(), p.colCols()})
 	x.dev().im2col(x.st, cols.st, p)
 	return record(cols, "im2col", []*Tensor{x}, func(g *Tensor) []*Tensor {
@@ -966,6 +991,13 @@ func im2col(x *Tensor, p *convParams) *Tensor {
 
 // Conv2d 实现二维卷积：x [N, C, H, W]，weight [O, C, KH, KW]，bias [O] 或 null。
 func Conv2d(x, weight *Tensor, bias rt.Opt[*Tensor], stride, padding int) *Tensor {
+	if dt, ok := currentAutocast(); ok {
+		x = x.castTo(dt)
+		weight = weight.castTo(dt)
+		if bias.Ok {
+			bias = rt.Opt[*Tensor]{V: bias.V.castTo(dt), Ok: true}
+		}
+	}
 	if len(x.shape) != 4 || len(weight.shape) != 4 {
 		raiseShape("conv2d 的输入应为 [N, C, H, W]、权重为 [O, C, KH, KW]，得到 %s 与 %s", shapeStr(x.shape), shapeStr(weight.shape))
 	}
@@ -992,6 +1024,7 @@ func Conv2d(x, weight *Tensor, bias rt.Opt[*Tensor], stride, padding int) *Tenso
 
 // MaxPool2d 实现二维最大池化。
 func MaxPool2d(x *Tensor, kernel, stride, padding int) *Tensor {
+	x = x.f32()
 	if len(x.shape) != 4 {
 		raiseShape("max_pool2d 的输入应为 [N, C, H, W]，得到 %s", shapeStr(x.shape))
 	}
@@ -1029,6 +1062,7 @@ func AvgPool2d(x *Tensor, kernel, stride int) *Tensor {
 
 // Dropout 在训练时以概率 p 把元素置零，并把其余元素放大 1/(1-p)。
 func Dropout(x *Tensor, p float64, training bool) *Tensor {
+	x = x.f32()
 	if !training || p == 0 {
 		return x
 	}
@@ -1050,6 +1084,7 @@ func Dropout(x *Tensor, p float64, training bool) *Tensor {
 // LayerNorm 对最后一维做层归一化。
 // 前向与反向各是一个融合的运算（每行一次），而不是十几个基本运算。
 func LayerNorm(x, weight, bias *Tensor, eps float64) *Tensor {
+	x, weight, bias = x.f32(), weight.f32(), bias.f32()
 	if len(x.shape) == 0 {
 		raiseShape("layer_norm 不能用于零维张量")
 	}
@@ -1080,6 +1115,7 @@ func LayerNorm(x, weight, bias *Tensor, eps float64) *Tensor {
 
 // RMSNorm 对最后一维做均方根归一化：x / sqrt(mean(x²) + eps) * weight（前向、反向各是一个融合的运算）。
 func RMSNorm(x, weight *Tensor, eps float64) *Tensor {
+	x, weight = x.f32(), weight.f32()
 	if len(x.shape) == 0 {
 		raiseShape("rms_norm 不能用于零维张量")
 	}
@@ -1222,8 +1258,13 @@ func sortByKey(idx []int, keys []float32) {
 
 // Clone 复制数据（保留求导关系）。
 func (x *Tensor) Clone() *Tensor {
-	out := newTensor(x.dev(), x.shape)
-	x.dev().copyTo(out.st, x.st, x.n)
+	var out *Tensor
+	if x.st.dtype != DTypeF32 {
+		out = fromHost16(x.dev(), x.shape, x.host16(), x.st.dtype)
+	} else {
+		out = newTensor(x.dev(), x.shape)
+		x.dev().copyTo(out.st, x.st, x.n)
+	}
 	return record(out, "clone", []*Tensor{x}, func(g *Tensor) []*Tensor { return []*Tensor{g} })
 }
 

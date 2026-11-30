@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"aether/assets/rt"
 )
@@ -180,7 +181,26 @@ func LoadStateDict(root any, d *rt.Dict[string, *Tensor], strict bool) {
 
 // copyData 把 src 的数据复制到 t 中（原地修改，不记录求导；可以跨设备）。
 func (t *Tensor) copyData(src *Tensor) {
-	if src.dev() != t.dev() {
+	if t.st.dtype != DTypeF32 {
+		var u16 []uint16
+		if src.st.dtype == t.st.dtype {
+			u16 = src.host16()
+		} else {
+			u16 = f32ToU16(src.host(), t.st.dtype)
+		}
+		if t.dev() == cpuDev {
+			copy(t.st.cpu16, u16)
+		} else {
+			packed := make([]float32, (len(u16)+1)/2)
+			if len(u16) > 0 {
+				copy(unsafe.Slice((*uint16)(unsafe.Pointer(&packed[0])), len(packed)*2), u16)
+			}
+			tmp := t.dev().upload(packed)
+			t.dev().copyTo(t.st, tmp, len(packed))
+		}
+		return
+	}
+	if src.st.dtype != DTypeF32 || src.dev() != t.dev() {
 		src = &Tensor{shape: src.shape, n: src.n, st: t.dev().upload(src.host())}
 	}
 	t.dev().copyTo(t.st, src.st, t.n)
@@ -322,6 +342,13 @@ func ClipGradNorm(params *rt.List[*Tensor], maxNorm float64) float64 {
 
 // LinearFn 实现 x @ weightᵀ + bias：x 的形状为 [..., in]，weight 为 [out, in]。
 func LinearFn(x, weight *Tensor, bias rt.Opt[*Tensor]) *Tensor {
+	if dt, ok := currentAutocast(); ok {
+		x = x.castTo(dt)
+		weight = weight.castTo(dt)
+		if bias.Ok {
+			bias = rt.Opt[*Tensor]{V: bias.V.castTo(dt), Ok: true}
+		}
+	}
 	if len(weight.shape) != 2 {
 		raiseShape("linear 的权重应为 [输出维数, 输入维数]，得到 %s", shapeStr(weight.shape))
 	}
@@ -346,7 +373,11 @@ func LinearFn(x, weight *Tensor, bias rt.Opt[*Tensor]) *Tensor {
 		out = out.Add(bias.V)
 	}
 	shape := append(append([]int(nil), x.shape[:len(x.shape)-1]...), outF)
-	return out.reshape(shape)
+	res := out.reshape(shape)
+	if dt, ok := currentAutocast(); ok {
+		return res.castTo(dt)
+	}
+	return res
 }
 
 // BatchNorm 对 [N, C] 或 [N, C, ...] 的输入按通道做批归一化。训练时使用这一批的统计量，

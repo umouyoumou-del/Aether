@@ -23,9 +23,11 @@ type Tensor struct {
 
 // storage 是一块设备上的数据。
 type storage struct {
-	dev  backend
-	cpu  []float32 // CPU 后端
-	gbuf *gpuBuf   // GPU 后端
+	dev   backend
+	dtype DType
+	cpu   []float32 // CPU float32
+	cpu16 []uint16  // CPU 原生 float16 / bfloat16（每元素 2 字节）
+	gbuf  *gpuBuf   // GPU 后端（fp16/bf16 按 2 个 uint16 打包进 1 个 float32 槽位）
 }
 
 func numel(shape []int) int {
@@ -66,7 +68,12 @@ func (t *Tensor) view(shape []int) *Tensor {
 	return &Tensor{shape: append([]int(nil), shape...), n: t.n, st: t.st}
 }
 
-func (t *Tensor) host() []float32 { return t.dev().download(t.st, t.n) }
+func (t *Tensor) host() []float32 {
+	if t.st.dtype != DTypeF32 {
+		return u16ToF32(downloadU16(t.st, t.n), t.st.dtype)
+	}
+	return t.dev().download(t.st, t.n)
+}
 
 func sameShape(a, b []int) bool {
 	if len(a) != len(b) {
@@ -324,7 +331,12 @@ func (t *Tensor) toDev(dev backend) *Tensor {
 	if t.dev() == dev {
 		return t
 	}
-	out := fromHost(dev, t.shape, t.host())
+	var out *Tensor
+	if t.st.dtype != DTypeF32 {
+		out = fromHost16(dev, t.shape, t.host16(), t.st.dtype)
+	} else {
+		out = fromHost(dev, t.shape, t.host())
+	}
 	record(out, "to", []*Tensor{t}, func(g *Tensor) []*Tensor { return []*Tensor{g.toDev(t.dev())} })
 	return out
 }
@@ -334,7 +346,11 @@ func (t *Tensor) moveTo(dev backend) {
 	if t.dev() == dev {
 		return
 	}
-	t.st = dev.upload(t.host())
+	if t.st.dtype != DTypeF32 {
+		t.st = uploadU16(dev, t.host16(), t.st.dtype)
+	} else {
+		t.st = dev.upload(t.host())
+	}
 	if t.grad != nil {
 		t.grad.moveTo(dev)
 	}
@@ -352,6 +368,9 @@ func (t *Tensor) String() string {
 		sb.WriteString("[]，形状 " + shapeStr(t.shape))
 	} else {
 		t.writeNested(&sb, h, 0, 0, len("tensor("))
+	}
+	if t.st.dtype != DTypeF32 {
+		sb.WriteString(", dtype=" + t.st.dtype.String())
 	}
 	if t.dev() != cpuDev {
 		sb.WriteString(", device=" + t.dev().name())
