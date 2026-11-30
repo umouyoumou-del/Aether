@@ -1,0 +1,81 @@
+# 增强型 3D 框架综合测试：Box3/Ray/Frustum/Raycaster/PBR/纹理/半球光/聚光灯/雾效/阴影/Z-Buffer
+import math
+import gfx.math as tm
+import gfx.core as core
+import gfx.cameras as cams
+import gfx.lights as lights
+import gfx.materials as mats
+import gfx.geometries as geo
+import gfx.renderers as rnd
+
+# ===== 1. 包围盒、包围球、射线求交 =====
+box = tm.Box3(tm.Vector3(-1.0, -1.0, -1.0), tm.Vector3(1.0, 1.0, 1.0))
+ray = tm.Ray(tm.Vector3(0.0, 0.0, 5.0), tm.Vector3(0.0, 0.0, -1.0))
+print("Box3 center:", box.center(), "hit t:", abs(ray.intersect_box(box) - 4.0) < 1e-6)
+
+sph = tm.Sphere(tm.Vector3(0.0, 0.0, 0.0), 1.0)
+print("Sphere hit t:", abs(ray.intersect_sphere(sph) - 4.0) < 1e-6)
+
+t_tri = ray.intersect_triangle(tm.Vector3(-1.0, -1.0, 0.0), tm.Vector3(1.0, -1.0, 0.0), tm.Vector3(0.0, 1.0, 0.0))
+print("Triangle hit t:", abs(t_tri - 5.0) < 1e-6)
+
+# ===== 2. 新增几何体：IcosahedronGeometry & TorusKnotGeometry =====
+ico = geo.IcosahedronGeometry(1.0, detail=1)
+knot = geo.TorusKnotGeometry(1.0, 0.25, 24, 6)
+print("Icosahedron:", ico.vertex_count(), ico.index_count())
+print("TorusKnot:", knot.vertex_count(), knot.index_count())
+
+# ===== 3. 场景、PBR 材质、纹理、多种灯光、雾效与射线拾取 =====
+scene = core.Scene()
+scene.set_background(tm.Color(0.06, 0.08, 0.12))
+scene.set_fog(core.Fog(tm.Color(0.06, 0.08, 0.12), 6.0, 20.0))
+
+scene.add(lights.HemisphereLight(tm.Color(0.7, 0.85, 1.0), tm.Color(0.25, 0.2, 0.15), 0.5))
+sun = lights.DirectionalLight(tm.Color(1.0, 0.96, 0.9), 1.2)
+sun.position.set(4.0, 6.0, 5.0)
+sun.cast_shadow = true
+scene.add(sun)
+# 验证 direction() 不再原地修改 target
+d1 = sun.direction()
+d2 = sun.direction()
+print("DirectionalLight 无副作用:", d1.equals(d2))
+
+spot = lights.SpotLight(tm.Color(0.3, 0.7, 1.0), 1.0, 15.0, math.pi / 5.0, 0.3)
+spot.position.set(-3.0, 4.0, 3.0)
+scene.add(spot)
+
+# 近处红色小球遮挡远处绿色大盒（验证 Z-Buffer 深度顺序已修复）
+pbr_red = mats.MeshStandardMaterial(metalness=0.2, roughness=0.35)
+pbr_red.color = tm.Color(0.9, 0.15, 0.15)
+near_mesh = core.Mesh(ico, pbr_red, "near_ico")
+near_mesh.position.set(0.0, 0.0, 1.5)
+scene.add(near_mesh)
+
+pbr_green = mats.MeshStandardMaterial(metalness=0.7, roughness=0.25)
+pbr_green.color = tm.Color(0.15, 0.85, 0.25)
+pbr_green.set_map(mats.Texture.checkerboard(32, 4))
+far_mesh = core.Mesh(geo.BoxGeometry(2.5, 2.5, 0.5), pbr_green, "far_box")
+far_mesh.position.set(0.0, 0.0, -1.5)
+scene.add(far_mesh)
+
+# Raycaster 拾取：中心射线应先命中 near_ico，再命中 far_box
+rc = core.Raycaster(tm.Vector3(0.0, 0.0, 6.0), tm.Vector3(0.0, 0.0, -1.0))
+hits = rc.intersect_scene(scene)
+print("Raycaster 命中数 >= 2:", len(hits) >= 2, "最近物体:", hits[0].mesh.name)
+
+# ===== 4. OrbitControls + 渲染（PBR + 阴影 + ACES 色调映射） =====
+cam = cams.PerspectiveCamera(45.0, 1.0, 0.1, 50.0)
+cam.position.set(0.0, 0.0, 6.0)
+ctrl = cams.OrbitControls(cam, tm.Vector3(0.0, 0.0, 0.0))
+ctrl.update()
+
+r = rnd.SoftwareRenderer(48, 48)
+r.enable_shadows = true
+r.shadow_map_size = 64
+r.tone_mapping = true
+r.gamma_correct = true
+r.render(scene, cam)
+# 检查中心像素：红色通道应明显高于绿色通道（近处红色物体正确遮挡远处绿色物体）
+mid = (24 * 48 + 24) * 3
+print("Z-Buffer 遮挡正确:", r.framebuffer[mid] > r.framebuffer[mid + 1])
+print("渲染三角形数:", r.drawn_triangles > 0)

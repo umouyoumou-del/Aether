@@ -1,0 +1,455 @@
+# gfx.core 模块：场景图的核心对象、雾效与射线拾取（Raycaster）
+#
+# BufferAttribute / BufferGeometry 负责顶点数据；Object3D 是场景图节点（位置、旋转、
+# 缩放、父子层级与矩阵更新）；Mesh 把几何体与材质组合起来；Scene 是渲染的根节点；
+# Fog / FogExp2 控制深度雾效；Raycaster 支持 3D 射线拾取与碰撞检测。
+
+import math
+import gfx.math as tm
+import gfx.materials as mats
+
+
+# ===== BufferAttribute：顶点属性（position、normal、uv 等） =====
+class BufferAttribute:
+    data: list[float]
+    item_size: int
+
+    def __init__(self, data: list[float], item_size: int):
+        self.data = data
+        self.item_size = item_size
+
+    # 顶点数量
+    def count(self) -> int:
+        return len(self.data) // self.item_size
+
+    def get_x(self, i: int) -> float:
+        return self.data[i * self.item_size]
+
+    def get_y(self, i: int) -> float:
+        return self.data[i * self.item_size + 1]
+
+    def get_z(self, i: int) -> float:
+        if self.item_size < 3:
+            return 0.0
+        return self.data[i * self.item_size + 2]
+
+    def set_xyz(self, i: int, x: float, y: float, z: float):
+        base = i * self.item_size
+        self.data[base] = x
+        if self.item_size > 1:
+            self.data[base + 1] = y
+        if self.item_size > 2:
+            self.data[base + 2] = z
+
+
+# ===== BufferGeometry：几何体（属性字典 + 可选索引） =====
+class BufferGeometry:
+    attributes: dict[str, BufferAttribute]
+    index: BufferAttribute?
+    _bbox_min: tm.Vector3
+    _bbox_max: tm.Vector3
+    _bbox_dirty: bool
+
+    def __init__(self):
+        self.attributes = {}
+        self.index = null
+        self._bbox_min = tm.Vector3()
+        self._bbox_max = tm.Vector3()
+        self._bbox_dirty = true
+
+    def set_attribute(self, name: str, attr: BufferAttribute) -> BufferGeometry:
+        self.attributes[name] = attr
+        if name == "position":
+            self._bbox_dirty = true
+        return self
+
+    def get_attribute(self, name: str) -> BufferAttribute?:
+        return self.attributes.get(name)
+
+    def set_index(self, indices: list[int]) -> BufferGeometry:
+        data: list[float] = []
+        for i in indices:
+            data.append(float(i))
+        self.index = BufferAttribute(data, 1)
+        return self
+
+    # 索引数量（无索引时为 0）
+    def index_count(self) -> int:
+        idx = self.index
+        if idx == null:
+            return 0
+        return idx.count()
+
+    # 顶点数量
+    def vertex_count(self) -> int:
+        pos = self.attributes.get("position")
+        if pos == null:
+            return 0
+        return pos.count()
+
+    def position(self, i: int) -> tm.Vector3:
+        pos = self.attributes["position"]
+        return tm.Vector3(pos.get_x(i), pos.get_y(i), pos.get_z(i))
+
+    def normal(self, i: int) -> tm.Vector3:
+        n = self.attributes.get("normal")
+        if n == null:
+            return tm.Vector3(0.0, 0.0, 1.0)
+        return tm.Vector3(n.get_x(i), n.get_y(i), n.get_z(i))
+
+    def uv(self, i: int) -> tm.Vector2:
+        u = self.attributes.get("uv")
+        if u == null:
+            return tm.Vector2(0.0, 0.0)
+        return tm.Vector2(u.get_x(i), u.get_y(i))
+
+    # 包围盒（惰性缓存，仅在 position 修改后重算）
+    def bounding_box(self) -> (tm.Vector3, tm.Vector3):
+        pos = self.attributes.get("position")
+        if pos == null:
+            return (self._bbox_min, self._bbox_max)
+        if not self._bbox_dirty:
+            return (self._bbox_min.clone(), self._bbox_max.clone())
+        mn = tm.Vector3(1e30, 1e30, 1e30)
+        mx = tm.Vector3(-1e30, -1e30, -1e30)
+        for i in range(pos.count()):
+            mn.min(tm.Vector3(pos.get_x(i), pos.get_y(i), pos.get_z(i)))
+            mx.max(tm.Vector3(pos.get_x(i), pos.get_y(i), pos.get_z(i)))
+        self._bbox_min = mn
+        self._bbox_max = mx
+        self._bbox_dirty = false
+        return (mn.clone(), mx.clone())
+
+    def bounding_box3(self) -> tm.Box3:
+        mn, mx = self.bounding_box()
+        return tm.Box3(mn, mx)
+
+    # 用面片面积加权平均法线更新顶点法线
+    def compute_vertex_normals(self) -> BufferGeometry:
+        pos = self.attributes.get("position")
+        if pos == null:
+            return self
+        nverts = pos.count()
+        normals = [0.0] * (nverts * 3)
+        if self.index != null:
+            idx = self.index!
+            nfaces = idx.count() // 3
+            for f in range(nfaces):
+                i0 = int(idx.data[f * 3])
+                i1 = int(idx.data[f * 3 + 1])
+                i2 = int(idx.data[f * 3 + 2])
+                p0 = self.position(i0)
+                p1 = self.position(i1)
+                p2 = self.position(i2)
+                e1 = p1.sub(p0.clone())
+                e2 = p2.sub(p0.clone())
+                fn = e1.cross(e2.clone())
+                for vi in [i0, i1, i2]:
+                    normals[vi * 3] += fn.x
+                    normals[vi * 3 + 1] += fn.y
+                    normals[vi * 3 + 2] += fn.z
+        else:
+            nfaces = nverts // 3
+            for f in range(nfaces):
+                i0 = f * 3
+                i1 = f * 3 + 1
+                i2 = f * 3 + 2
+                p0 = self.position(i0)
+                p1 = self.position(i1)
+                p2 = self.position(i2)
+                e1 = p1.sub(p0.clone())
+                e2 = p2.sub(p0.clone())
+                fn = e1.cross(e2.clone())
+                for vi in [i0, i1, i2]:
+                    normals[vi * 3] += fn.x
+                    normals[vi * 3 + 1] += fn.y
+                    normals[vi * 3 + 2] += fn.z
+        for i in range(nverts):
+            v = tm.Vector3(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]).normalize()
+            normals[i * 3] = v.x
+            normals[i * 3 + 1] = v.y
+            normals[i * 3 + 2] = v.z
+        self.set_attribute("normal", BufferAttribute(normals, 3))
+        return self
+
+    # 几何体变换（作用于 position 与 normal）
+    def scale(self, x: float, y: float, z: float) -> BufferGeometry:
+        return self.apply_matrix4(tm.Matrix4().make_scale(x, y, z), true)
+
+    def translate(self, x: float, y: float, z: float) -> BufferGeometry:
+        return self.apply_matrix4(tm.Matrix4().make_translation(x, y, z), false)
+
+    def rotate_x(self, angle: float) -> BufferGeometry:
+        return self.apply_matrix4(tm.Matrix4().make_rotation_x(angle), true)
+
+    def rotate_y(self, angle: float) -> BufferGeometry:
+        return self.apply_matrix4(tm.Matrix4().make_rotation_y(angle), true)
+
+    def rotate_z(self, angle: float) -> BufferGeometry:
+        return self.apply_matrix4(tm.Matrix4().make_rotation_z(angle), true)
+
+    def apply_matrix4(self, m: tm.Matrix4, transform_normals: bool = false) -> BufferGeometry:
+        pos = self.attributes.get("position")
+        if pos != null:
+            for i in range(pos.count()):
+                v = tm.Vector3(pos.get_x(i), pos.get_y(i), pos.get_z(i)).apply_matrix4(m)
+                pos.set_xyz(i, v.x, v.y, v.z)
+            self._bbox_dirty = true
+        nrm = self.attributes.get("normal")
+        if nrm != null and transform_normals:
+            nm = tm.Matrix3().get_normal_matrix(m)
+            for i in range(nrm.count()):
+                v = tm.Vector3(nrm.get_x(i), nrm.get_y(i), nrm.get_z(i)).transform_direction(nm)
+                nrm.set_xyz(i, v.x, v.y, v.z)
+        return self
+
+    def clone(self) -> BufferGeometry:
+        g = BufferGeometry()
+        for name, attr in self.attributes.items():
+            g.attributes[name] = BufferAttribute(attr.data[:], attr.item_size)
+        if self.index != null:
+            g.index = BufferAttribute(self.index!.data[:], 1)
+        g._bbox_dirty = true
+        return g
+
+
+# ===== Object3D：场景图节点 =====
+class Object3D:
+    name: str
+    position: tm.Vector3
+    rotation: tm.Euler
+    scale: tm.Vector3
+    visible: bool
+    children: list[Object3D]
+    parent: Object3D?
+    matrix: tm.Matrix4
+    matrix_world: tm.Matrix4
+
+    def __init__(self, name: str = ""):
+        self.name = name
+        self.position = tm.Vector3()
+        self.rotation = tm.Euler()
+        self.scale = tm.Vector3(1.0, 1.0, 1.0)
+        self.visible = true
+        self.children = []
+        self.parent = null
+        self.matrix = tm.Matrix4()
+        self.matrix_world = tm.Matrix4()
+
+    def add(self, child: Object3D) -> Object3D:
+        child.parent = self
+        self.children.append(child)
+        return self
+
+    def remove(self, child: Object3D) -> Object3D:
+        if child in self.children:
+            self.children.remove(child)
+            child.parent = null
+        return self
+
+    # 本地矩阵 = T * R * S（three.js 的默认顺序）
+    def update_matrix(self) -> Object3D:
+        q = tm.Quaternion().set_from_euler(self.rotation)
+        self.matrix.compose(self.position, q, self.scale)
+        return self
+
+    # 递归更新世界矩阵（parent 为 null 时从自身开始）
+    def update_matrix_world(self, parent: tm.Matrix4? = null) -> Object3D:
+        self.update_matrix()
+        if parent != null:
+            self.matrix_world.multiply_matrices(parent, self.matrix)
+        else:
+            self.matrix_world.copy(self.matrix)
+        for c in self.children:
+            c.update_matrix_world(self.matrix_world)
+        return self
+
+    # 让节点看向一个目标点（面向 -Z，与 three.js 相机一致）
+    def look_at(self, target: tm.Vector3) -> Object3D:
+        m = tm.Matrix4().make_look_at(self.position, target, tm.Vector3(0.0, 1.0, 0.0))
+        e = m.elements
+        m3 = tm.Matrix3().set(e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10])
+        self.rotation = tm.Euler().set_from_rotation_matrix(m3)
+        return self
+
+    # 向上递归更新祖先世界矩阵（修复了多层嵌套只乘一层父矩阵的 bug）
+    def update_world_matrix(self) -> tm.Matrix4:
+        self.update_matrix()
+        if self.parent != null:
+            pm = self.parent!.update_world_matrix()
+            self.matrix_world.multiply_matrices(pm, self.matrix)
+        else:
+            self.matrix_world.copy(self.matrix)
+        return self.matrix_world
+
+
+# ===== Mesh：几何体 + 材质 =====
+class Mesh(Object3D):
+    geometry: BufferGeometry
+    material: mats.Material
+    cast_shadow: bool
+    receive_shadow: bool
+
+    def __init__(self, geometry: BufferGeometry, material: mats.Material, name: str = ""):
+        super().__init__(name)
+        self.geometry = geometry
+        self.material = material
+        self.cast_shadow = true
+        self.receive_shadow = true
+
+    # 计算当前世界空间包围盒（供视锥剔除与射线加速使用）
+    def world_bounding_box(self) -> tm.Box3:
+        return self.geometry.bounding_box3().apply_matrix4(self.matrix_world)
+
+    def __str__(self) -> str:
+        return f"Mesh({self.name}, {self.geometry.vertex_count()} 顶点)"
+
+
+# ===== Group：纯容器节点 =====
+class Group(Object3D):
+    pass
+
+
+# ===== 深度雾效（线性雾与指数平方雾） =====
+class Fog:
+    color: tm.Color
+    near: float
+    far: float
+
+    def __init__(self, color: tm.Color? = null, near: float = 5.0, far: float = 30.0):
+        self.color = color.clone() if color != null else tm.Color(0.5, 0.55, 0.65)
+        self.near = near
+        self.far = far
+
+    # 返回雾化混合系数 0..1（0 = 无雾，1 = 完全雾色）
+    def factor(self, dist: float) -> float:
+        span = self.far - self.near
+        if span <= 1e-6:
+            return 1.0 if dist >= self.far else 0.0
+        return min(1.0, max(0.0, (dist - self.near) / span))
+
+
+class FogExp2(Fog):
+    density: float
+
+    def __init__(self, color: tm.Color? = null, density: float = 0.05):
+        super().__init__(color, 0.0, 1.0)
+        self.density = density
+
+    def factor(self, dist: float) -> float:
+        x = self.density * dist
+        return 1.0 - math.exp(-(x * x))
+
+
+# ===== Scene：渲染的根节点 =====
+class Scene(Object3D):
+    background: tm.Color?
+    fog: Fog?
+
+    def __init__(self):
+        super().__init__("Scene")
+        self.background = null
+        self.fog = null
+
+    def set_background(self, color: tm.Color) -> Scene:
+        self.background = color
+        return self
+
+    def set_fog(self, fog: Fog?) -> Scene:
+        self.fog = fog
+        return self
+
+    # 深度优先收集场景中所有 Mesh（visible=false 的跳过）
+    def collect_meshes(self) -> list[Mesh]:
+        out: list[Mesh] = []
+        stack: list[Object3D] = [self]
+        while len(stack) > 0:
+            node = stack.pop()
+            if not node.visible:
+                continue
+            if node is Mesh:
+                out.append(node)
+            for c in node.children:
+                stack.append(c)
+        return out
+
+
+# ===== Raycaster：三维射线拾取器 =====
+class Intersection:
+    distance: float
+    point: tm.Vector3
+    normal: tm.Vector3
+    mesh: Mesh
+    face_index: int
+
+    def __init__(self, distance: float, point: tm.Vector3, normal: tm.Vector3,
+                 mesh: Mesh, face_index: int):
+        self.distance = distance
+        self.point = point
+        self.normal = normal
+        self.mesh = mesh
+        self.face_index = face_index
+
+
+class Raycaster:
+    ray: tm.Ray
+    near: float
+    far: float
+
+    def __init__(self, origin: tm.Vector3? = null, direction: tm.Vector3? = null,
+                 near: float = 0.0, far: float = 1e30):
+        self.ray = tm.Ray(origin, direction)
+        self.near = near
+        self.far = far
+
+    # 对场景中所有 Mesh 做射线求交（先 AABB 粗筛，再逐三角形 Möller–Trumbore 精确求交），按距离升序返回
+    def intersect_scene(self, scene: Scene) -> list[Intersection]:
+        scene.update_matrix_world()
+        hits: list[Intersection] = []
+        for mesh in scene.collect_meshes():
+            self._intersect_mesh(mesh, hits)
+        # 按 distance 升序插入排序
+        for i in range(1, len(hits)):
+            cur = hits[i]
+            j = i - 1
+            while j >= 0 and hits[j].distance > cur.distance:
+                hits[j + 1] = hits[j]
+                j -= 1
+            hits[j + 1] = cur
+        return hits
+
+    def _intersect_mesh(self, mesh: Mesh, hits: list[Intersection]):
+        wbox = mesh.world_bounding_box()
+        bt = self.ray.intersect_box(wbox)
+        if bt < 0.0 or bt > self.far:
+            return
+        g = mesh.geometry
+        pos = g.attributes.get("position")
+        if pos == null:
+            return
+        mw = mesh.matrix_world
+        cull = mesh.material.side == mats.FRONT_SIDE
+        if g.index != null:
+            idx = g.index!
+            ntris = idx.count() // 3
+            for f in range(ntris):
+                i0 = int(idx.data[f * 3])
+                i1 = int(idx.data[f * 3 + 1])
+                i2 = int(idx.data[f * 3 + 2])
+                self._test_tri(pos, i0, i1, i2, mw, cull, mesh, f, hits)
+        else:
+            ntris = pos.count() // 3
+            for f in range(ntris):
+                self._test_tri(pos, f * 3, f * 3 + 1, f * 3 + 2, mw, cull, mesh, f, hits)
+
+    def _test_tri(self, pos: BufferAttribute, i0: int, i1: int, i2: int,
+                  mw: tm.Matrix4, cull: bool, mesh: Mesh, face_idx: int,
+                  hits: list[Intersection]):
+        p0 = tm.Vector3(pos.get_x(i0), pos.get_y(i0), pos.get_z(i0)).apply_matrix4(mw)
+        p1 = tm.Vector3(pos.get_x(i1), pos.get_y(i1), pos.get_z(i1)).apply_matrix4(mw)
+        p2 = tm.Vector3(pos.get_x(i2), pos.get_y(i2), pos.get_z(i2)).apply_matrix4(mw)
+        t = self.ray.intersect_triangle(p0, p1, p2, cull)
+        if t >= self.near and t <= self.far:
+            pt = self.ray.at(t)
+            n = p1.clone().sub(p0).cross(p2.clone().sub(p0)).normalize()
+            hits.append(Intersection(t, pt, n, mesh, face_idx))

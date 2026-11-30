@@ -1,19 +1,21 @@
 <div align="center">
 
+<img src="docs/aether_logo_emblem.jpg" alt="Aether Logo" width="160" />
+
 # Aether（五行）
 
 **Python 的写法，静态类型的安全，原生代码的速度。**
 
 一门融合 Python、C++、Go、Java、C# 优点的编程语言：Python 的简洁语法与推导式、静态类型与类型推断、
 编译为不依赖运行时的原生可执行文件、Go 的协程与通道、Java/C# 的类/接口/异常/属性与空安全，
-并自带可用 GPU 的深度学习框架与纯 Aether 实现的符号数学库。
+并自带可用 GPU 的深度学习框架（含 TileLang 分块融合层）、3D 图形渲染引擎与纯 Aether 实现的符号数学库。
 
 [![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go)](https://go.dev/dl/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](https://github.com/umouyoumou-del/Aether)
 [![Stars](https://img.shields.io/github/stars/umouyoumou-del/Aether?style=social)](https://github.com/umouyoumou-del/Aether/stargazers)
 
-[快速开始](#快速开始) · [特性](#特性) · [深度学习](#深度学习) · [性能](#性能) · [文档](#文档) · [贡献](#贡献)
+[快速开始](#快速开始) · [特性](#特性) · [深度学习](#深度学习) · [3D 图形](#3d-图形) · [性能](#性能) · [文档](#文档) · [贡献](#贡献)
 
 </div>
 
@@ -315,7 +317,7 @@ test "加法":                                   # aether test 文件.ae
 ### 标准库
 
 内置：`print` `input` `len` `range` `enumerate` `zip` `sorted` `reversed` `sum` `min` `max` `any` `all` `abs` `round` `open` 等；
-模块：`math` `random` `time` `datetime` `sys` `os` `os.path` `json` `re` `csv` `http` `heapq` `bisect` `collections` `itertools` `functools` `statistics` `string` `textwrap` `base64` `binpack` `hashlib` `fnmatch` `glob`，以及深度学习的 `tensor` `tensor.nn` `tensor.optim`。完整列表见 [docs/标准库.md](docs/标准库.md)。
+模块：`math` `random` `time` `datetime` `sys` `os` `os.path` `json` `re` `csv` `http` `heapq` `bisect` `collections` `itertools` `functools` `statistics` `string` `textwrap` `base64` `binpack` `hashlib` `fnmatch` `glob`，深度学习的 `tensor` `tensor.nn` `tensor.optim`、块级内核 `tilelang`，以及三维图形的 `gfx`（three.js 移植）。完整列表见 [docs/标准库.md](docs/标准库.md)。
 
 ```python
 import http
@@ -414,11 +416,53 @@ for step in range(100):
     opt.step()
 ```
 
-- **层与优化器**：`Linear` / `Conv2d` / `BatchNorm` / `LayerNorm` / `RMSNorm` / `SiLU` / `Embedding` / `Dropout` / `LSTM` / `GRU` / `MultiheadAttention` / `TransformerEncoderLayer`；SGD / Adam / AdamW；学习率调度；模型保存与读取（含 safetensors、int8 权重）。
-- **示例**：`examples/deep_learning.ae`（多层感知机）、`examples/cnn.ae`（卷积网络）、`examples/gpt.ae`（会“写唐诗”的小 GPT）。
+- **网络层与大模型组件**：`Linear` / `Conv2d` / `BatchNorm` / `GroupNorm` / `LayerNorm` / `RMSNorm` / `SiLU` / `SwiGLU` / `Residual` / `Embedding` / `Dropout` / `LSTM` / `GRU` / `MultiheadAttention` / `CrossAttention` / `RotaryEmbedding`（RoPE） / `GroupedQueryAttention`（GQA + 增量 KV-Cache） / `TransformerEncoderLayer` / `TransformerDecoderLayer` / `ModernTransformerBlock`。
+- **TileLang 分块融合层（`tilelang`）**：支持自动对齐张量设备的分块 `gemm`、块级 epilogue 融合的 `linear_act`、`rms_norm_linear` 与支持掩码的在线 Softmax `attention`（Flash Attention），并提供 `nn.TileLinear`、`nn.TileAttention`。
+- **损失函数、初始化、调度器与 EMA**：内置 `CrossEntropyLoss`、`LabelSmoothingCrossEntropy`、`SmoothL1Loss`（Huber）、`KLDivLoss`、`CosineSimilarityLoss`、Xavier/Kaiming/Normal 初始化、`clip_grad_norm_` / `clip_grad_value_`；优化器支持 SGD / Adam / AdamW，配套 `StepLR` / `ExponentialLR` / `CosineAnnealingLR` / `LinearLR` / `WarmupCosineLR` / `OneCycleLR` / `ReduceLROnPlateau` 与权重指数滑动平均 `EMA`；支持模型保存与读取（含 safetensors、int8 权重）。
+- **示例**：`examples/deep_learning.ae`（多层感知机）、`examples/cnn.ae`（卷积网络）、`examples/gpt.ae`（会“写唐诗”的小 GPT）、`examples/dl_enhanced_demo.ae`（RoPE + GQA KV-Cache + SwiGLU + WarmupCosineLR + EMA + TileLang 融合综合演示）。
 - **MiniJev / QwenJev**：`examples/minijev/` 是仿照 [TypeSafe Jev](https://docs.typesafe.ai) 接口的小巧 System One 决策模型；其中 QwenJev 用 **LoRA 把 Qwen3-1.7B 微调成同接口的模型**（分词器、模型、训练全部用 Aether 实现），并提供与 TypeSafe System One API 兼容的 HTTP 服务。详见 [examples/minijev/README.md](examples/minijev/README.md)。
 
 完整文档见 [docs/深度学习.md](docs/深度学习.md)。
+
+## 3D 图形
+
+Aether 内置 Three.js 风格的纯软件 3D 图形库（`gfx`），无需外部 GPU 图形驱动即可完成场景图管理、透视校正光栅化、PBR 渲染与射线拾取，支持输出 24 位 BMP 图片与终端字符画预览。
+
+```python
+import gfx.math as tm
+import gfx.core as core
+import gfx.cameras as cams
+import gfx.lights as lights
+import gfx.materials as mats
+import gfx.geometries as geo
+import gfx.renderers as rnd
+
+scene = core.Scene().set_background(tm.Color(0.07, 0.09, 0.14))
+scene.add(lights.HemisphereLight(tm.Color(0.75, 0.88, 1.0), tm.Color(0.22, 0.18, 0.16), 0.45))
+sun = lights.DirectionalLight(tm.Color(1.0, 0.96, 0.88), 1.6)
+sun.position.set(5.0, 8.0, 6.0)
+sun.cast_shadow = true
+scene.add(sun)
+
+gold = mats.MeshStandardMaterial(metalness=0.9, roughness=0.22)
+gold.color = tm.Color.from_hex(0xF5C542)
+scene.add(core.Mesh(geo.TorusKnotGeometry(0.85, 0.24), gold, "GoldKnot"))
+
+cam = cams.PerspectiveCamera(45.0, 4.0 / 3.0, 0.1, 60.0)
+cam.position.set(0.0, 2.5, 6.5)
+cams.OrbitControls(cam).update()
+
+renderer = rnd.SoftwareRenderer(200, 150)
+renderer.enable_shadows = true
+renderer.tone_mapping = true
+renderer.gamma_correct = true
+renderer.render_ssaa(scene, cam).save("gfx_pbr_demo.bmp")
+```
+
+- **三维数学与碰撞拾取（`gfx.math` / `gfx.core`）**：`Vector2/3/4`、`Matrix3/4`、`Quaternion`、`Euler`、`Color`、`Box3`（AABB）、`Sphere`、`Plane`、`Frustum`（视锥剔除）、`Ray`（Slab 与 Möller–Trumbore 求交）与 `Raycaster` 场景拾取器。
+- **几何体、材质与纹理（`gfx.geometries` / `gfx.materials`）**：内置 `Box`、`Plane`、`Sphere`、`Cylinder`、`Cone`、`Torus`、`Icosahedron`（测地球细分）与 `TorusKnot`；支持 `Basic` / `Lambert` / `Blinn-Phong` / **PBR `MeshStandardMaterial`（Cook-Torrance GGX 微表面模型）**，以及 2D 双线性采样 `Texture`（含棋盘格与渐变程序化纹理）。
+- **光照、阴影与后处理（`gfx.lights` / `gfx.cameras` / `gfx.renderers`）**：支持 `AmbientLight`、`HemisphereLight`、`DirectionalLight`、`PointLight`、`SpotLight`、`Fog` / `FogExp2`、`OrbitControls` 轨道相机、透视校正插值、方向光 3×3 PCF 软阴影、Alpha 透明混合、ACES Filmic 色调映射、sRGB Gamma 校正与 2×2 超采样抗锯齿（`render_ssaa`）。
+- **示例**：`examples/gfx_demo.ae`、`examples/gfx_pbr_demo.ae`、`examples/gfx_enhanced_test.ae`。
 
 ## 符号数学
 

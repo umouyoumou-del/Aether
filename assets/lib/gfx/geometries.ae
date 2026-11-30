@@ -1,0 +1,460 @@
+# gfx.geometries 模块：内置几何体
+#
+# 与 three.js 同名几何体对应，都生成 position、normal、uv 三个属性与顶点索引：
+#
+#     import gfx.geometries as geo
+#
+#     box = geo.BoxGeometry(1.0, 1.0, 1.0)
+#     sphere = geo.SphereGeometry(1.0, 24, 16)
+
+import math
+import gfx.math as tm
+import gfx.core as core
+
+
+# 在 XY 平面（法线 +Z）上构建细分网格，返回 (positions, normals, uvs, indices)
+def _grid(width: float, height: float, seg_x: int, seg_y: int) -> (list[float], list[float], list[float], list[int]):
+    positions: list[float] = []
+    normals: list[float] = []
+    uvs: list[float] = []
+    indices: list[int] = []
+    for iy in range(seg_y + 1):
+        y = iy / seg_y
+        for ix in range(seg_x + 1):
+            x = ix / seg_x
+            positions.append((x - 0.5) * width)
+            positions.append((0.5 - y) * height)
+            positions.append(0.0)
+            normals.append(0.0)
+            normals.append(0.0)
+            normals.append(1.0)
+            uvs.append(x)
+            uvs.append(1.0 - y)
+    for iy in range(seg_y):
+        for ix in range(seg_x):
+            a = iy * (seg_x + 1) + ix
+            b = a + 1
+            c = a + seg_x + 1
+            d = c + 1
+            indices.append(a)
+            indices.append(c)
+            indices.append(b)
+            indices.append(b)
+            indices.append(c)
+            indices.append(d)
+    return (positions, normals, uvs, indices)
+
+
+def _finish(g: core.BufferGeometry, positions: list[float], normals: list[float],
+            uvs: list[float], indices: list[int]) -> core.BufferGeometry:
+    g.set_attribute("position", core.BufferAttribute(positions, 3))
+    g.set_attribute("normal", core.BufferAttribute(normals, 3))
+    g.set_attribute("uv", core.BufferAttribute(uvs, 2))
+    if len(indices) > 0:
+        g.set_index(indices)
+    return g
+
+
+# ===== PlaneGeometry：XY 平面矩形，法线 +Z =====
+class PlaneGeometry(core.BufferGeometry):
+    def __init__(self, width: float = 1.0, height: float = 1.0,
+                 seg_x: int = 1, seg_y: int = 1):
+        super().__init__()
+        p, n, u, i = _grid(width, height, seg_x, seg_y)
+        _finish(self, p, n, u, i)
+
+
+# ===== BoxGeometry：立方体（每面独立顶点，flat 法线） =====
+class BoxGeometry(core.BufferGeometry):
+    def __init__(self, width: float = 1.0, height: float = 1.0, depth: float = 1.0):
+        super().__init__()
+        hw = width / 2.0
+        hh = height / 2.0
+        hd = depth / 2.0
+        # 六个面：法线方向、确定 u 轴与 v 轴的基向量
+        faces = [
+            (tm.Vector3(1.0, 0.0, 0.0), tm.Vector3(0.0, 0.0, -1.0), tm.Vector3(0.0, 1.0, 0.0)),   # +X
+            (tm.Vector3(-1.0, 0.0, 0.0), tm.Vector3(0.0, 0.0, 1.0), tm.Vector3(0.0, 1.0, 0.0)),  # -X
+            (tm.Vector3(0.0, 1.0, 0.0), tm.Vector3(0.0, 0.0, 1.0), tm.Vector3(1.0, 0.0, 0.0)),   # +Y
+            (tm.Vector3(0.0, -1.0, 0.0), tm.Vector3(0.0, 0.0, 1.0), tm.Vector3(1.0, 0.0, 0.0)),  # -Y
+            (tm.Vector3(0.0, 0.0, 1.0), tm.Vector3(1.0, 0.0, 0.0), tm.Vector3(0.0, 1.0, 0.0)),   # +Z
+            (tm.Vector3(0.0, 0.0, -1.0), tm.Vector3(-1.0, 0.0, 0.0), tm.Vector3(0.0, 1.0, 0.0)), # -Z
+        ]
+        positions: list[float] = []
+        normals: list[float] = []
+        uvs: list[float] = []
+        indices: list[int] = []
+        half = [hw, hh, hd]
+        for fi in range(6):
+            nrm = faces[fi][0]
+            ua = faces[fi][1]
+            va = faces[fi][2]
+            # 面的宽高（法线分量为零的两个轴的半长）
+            ul = 0.0
+            vl = 0.0
+            if nrm.x != 0.0:
+                ul = hd
+                vl = hh
+            elif nrm.y != 0.0:
+                ul = hw
+                vl = hd
+            else:
+                ul = hw
+                vl = hh
+            base = len(positions) // 3
+            corners = [
+                (0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0),
+            ]
+            for cu, cv in corners:
+                # 面中心 + u 方向偏移 + v 方向偏移
+                c = tm.Vector3(nrm.x * half_of(fi, half), nrm.y * half_of(fi, half), nrm.z * half_of(fi, half))
+                c.add_scaled_vector(ua, (cu - 0.5) * 2.0 * ul)
+                c.add_scaled_vector(va, (cv - 0.5) * 2.0 * vl)
+                positions.append(c.x)
+                positions.append(c.y)
+                positions.append(c.z)
+                normals.append(nrm.x)
+                normals.append(nrm.y)
+                normals.append(nrm.z)
+                uvs.append(cu)
+                uvs.append(cv)
+            indices.append(base)
+            indices.append(base + 2)
+            indices.append(base + 1)
+            indices.append(base + 1)
+            indices.append(base + 2)
+            indices.append(base + 3)
+        _finish(self, positions, normals, uvs, indices)
+
+
+# 返回法线非零轴对应的半长
+def half_of(fi: int, half: list[float]) -> float:
+    if fi < 2:
+        return half[0]
+    elif fi < 4:
+        return half[1]
+    else:
+        return half[2]
+
+
+# ===== SphereGeometry：UV 球 =====
+class SphereGeometry(core.BufferGeometry):
+    def __init__(self, radius: float = 1.0, width_segments: int = 16, height_segments: int = 8,
+                 phi_start: float = 0.0, phi_length: float = math.tau,
+                 theta_start: float = 0.0, theta_length: float = math.pi):
+        super().__init__()
+        positions: list[float] = []
+        normals: list[float] = []
+        uvs: list[float] = []
+        indices: list[int] = []
+        for iy in range(height_segments + 1):
+            v = iy / height_segments
+            theta = theta_start + v * theta_length
+            sin_theta = math.sin(theta)
+            cos_theta = math.cos(theta)
+            for ix in range(width_segments + 1):
+                u = ix / width_segments
+                phi = phi_start + u * phi_length
+                sin_phi = math.sin(phi)
+                cos_phi = math.cos(phi)
+                x = -radius * cos_phi * sin_theta
+                y = radius * cos_theta
+                z = radius * sin_phi * sin_theta
+                positions.append(x)
+                positions.append(y)
+                positions.append(z)
+                n = tm.Vector3(x, y, z).normalize()
+                normals.append(n.x)
+                normals.append(n.y)
+                normals.append(n.z)
+                uvs.append(u)
+                uvs.append(1.0 - v)
+        for iy in range(height_segments):
+            for ix in range(width_segments):
+                a = iy * (width_segments + 1) + ix
+                b = a + 1
+                c = a + width_segments + 1
+                d = c + 1
+                if iy != 0:
+                    indices.append(a)
+                    indices.append(c)
+                    indices.append(b)
+                if iy != height_segments - 1:
+                    indices.append(b)
+                    indices.append(c)
+                    indices.append(d)
+        _finish(self, positions, normals, uvs, indices)
+
+
+# ===== CylinderGeometry：圆柱（含上下盖） =====
+class CylinderGeometry(core.BufferGeometry):
+    def __init__(self, radius_top: float = 1.0, radius_bottom: float = 1.0,
+                 height: float = 1.0, radial_segments: int = 12,
+                 open_ended: bool = false):
+        super().__init__()
+        positions: list[float] = []
+        normals: list[float] = []
+        uvs: list[float] = []
+        indices: list[int] = []
+        hh = height / 2.0
+        slope = (radius_bottom - radius_top) / height
+        nlen = math.sqrt(1.0 + slope * slope)
+        ny = 1.0 / nlen
+        nr = slope / nlen
+
+        # 侧面
+        for ix in range(radial_segments + 1):
+            u = ix / radial_segments
+            phi = u * math.tau
+            cos_phi = math.cos(phi)
+            sin_phi = math.sin(phi)
+            # 顶行
+            positions.append(radius_top * cos_phi)
+            positions.append(hh)
+            positions.append(radius_top * sin_phi)
+            normals.append(nr * cos_phi)
+            normals.append(ny)
+            normals.append(nr * sin_phi)
+            uvs.append(u)
+            uvs.append(1.0)
+            # 底行
+            positions.append(radius_bottom * cos_phi)
+            positions.append(-hh)
+            positions.append(radius_bottom * sin_phi)
+            normals.append(nr * cos_phi)
+            normals.append(ny)
+            normals.append(nr * sin_phi)
+            uvs.append(u)
+            uvs.append(0.0)
+        for ix in range(radial_segments):
+            a = ix * 2
+            b = a + 1
+            c = a + 2
+            d = a + 3
+            indices.append(a)
+            indices.append(b)
+            indices.append(c)
+            indices.append(b)
+            indices.append(d)
+            indices.append(c)
+
+        if not open_ended:
+            # 盖：fan 三角形，法线沿 ±Y
+            for sign, r in [(1.0, radius_top), (-1.0, radius_bottom)]:
+                center = len(positions) // 3
+                positions.append(0.0)
+                positions.append(sign * hh)
+                positions.append(0.0)
+                normals.append(0.0)
+                normals.append(sign)
+                normals.append(0.0)
+                uvs.append(0.5)
+                uvs.append(0.5)
+                base = center + 1
+                for ix in range(radial_segments + 1):
+                    phi = ix / radial_segments * math.tau
+                    cos_phi = math.cos(phi)
+                    sin_phi = math.sin(phi)
+                    positions.append(r * cos_phi)
+                    positions.append(sign * hh)
+                    positions.append(r * sin_phi)
+                    normals.append(0.0)
+                    normals.append(sign)
+                    normals.append(0.0)
+                    uvs.append(cos_phi * 0.5 + 0.5)
+                    uvs.append(sin_phi * 0.5 + 0.5)
+                for ix in range(radial_segments):
+                    a = base + ix
+                    b = base + ix + 1
+                    if sign > 0.0:
+                        indices.append(center)
+                        indices.append(a)
+                        indices.append(b)
+                    else:
+                        indices.append(center)
+                        indices.append(b)
+                        indices.append(a)
+        _finish(self, positions, normals, uvs, indices)
+
+
+# ===== ConeGeometry：圆锥（圆柱的顶半径为 0 的特例） =====
+class ConeGeometry(core.BufferGeometry):
+    def __init__(self, radius: float = 1.0, height: float = 1.0,
+                 radial_segments: int = 12):
+        super().__init__()
+        c = CylinderGeometry(0.0, radius, height, radial_segments)
+        self.attributes = c.attributes
+        self.index = c.index
+
+
+# ===== TorusGeometry：圆环 =====
+class TorusGeometry(core.BufferGeometry):
+    def __init__(self, radius: float = 1.0, tube: float = 0.4,
+                 radial_segments: int = 12, tubular_segments: int = 24):
+        super().__init__()
+        positions: list[float] = []
+        normals: list[float] = []
+        uvs: list[float] = []
+        indices: list[int] = []
+        for j in range(tubular_segments + 1):
+            u = j / tubular_segments * math.tau
+            cos_u = math.cos(u)
+            sin_u = math.sin(u)
+            for i in range(radial_segments + 1):
+                v = i / radial_segments * math.tau
+                cos_v = math.cos(v)
+                sin_v = math.sin(v)
+                x = (radius + tube * cos_v) * cos_u
+                y = (radius + tube * cos_v) * sin_u
+                z = tube * sin_v
+                positions.append(x)
+                positions.append(y)
+                positions.append(z)
+                # 法线：从管中心指向表面点
+                nx = cos_v * cos_u
+                ny = cos_v * sin_u
+                nz = sin_v
+                normals.append(nx)
+                normals.append(ny)
+                normals.append(nz)
+                uvs.append(j / tubular_segments)
+                uvs.append(i / radial_segments)
+        for j in range(tubular_segments):
+            for i in range(radial_segments):
+                a = j * (radial_segments + 1) + i
+                b = a + radial_segments + 1
+                c = b + 1
+                d = a + 1
+                indices.append(a)
+                indices.append(b)
+                indices.append(d)
+                indices.append(b)
+                indices.append(c)
+                indices.append(d)
+        _finish(self, positions, normals, uvs, indices)
+
+
+
+# ===== IcosahedronGeometry：正二十面体 / 测地球（支持 detail 级递归细分） =====
+class IcosahedronGeometry(core.BufferGeometry):
+    def __init__(self, radius: float = 1.0, detail: int = 0):
+        super().__init__()
+        t = (1.0 + math.sqrt(5.0)) / 2.0
+        raw_verts: list[tm.Vector3] = [
+            tm.Vector3(-1.0, t, 0.0).normalize(), tm.Vector3(1.0, t, 0.0).normalize(),
+            tm.Vector3(-1.0, -t, 0.0).normalize(), tm.Vector3(1.0, -t, 0.0).normalize(),
+            tm.Vector3(0.0, -1.0, t).normalize(), tm.Vector3(0.0, 1.0, t).normalize(),
+            tm.Vector3(0.0, -1.0, -t).normalize(), tm.Vector3(0.0, 1.0, -t).normalize(),
+            tm.Vector3(t, 0.0, -1.0).normalize(), tm.Vector3(t, 0.0, 1.0).normalize(),
+            tm.Vector3(-t, 0.0, -1.0).normalize(), tm.Vector3(-t, 0.0, 1.0).normalize(),
+        ]
+        faces: list[(int, int, int)] = [
+            (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+            (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+            (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+            (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
+        ]
+        # 递归细分：把每个三角形一分为四并投影到单位球面
+        sub = min(3, max(0, detail))
+        for _ in range(sub):
+            next_faces: list[(int, int, int)] = []
+            for a, b, c in faces:
+                va = raw_verts[a]
+                vb = raw_verts[b]
+                vc = raw_verts[c]
+                ab = va.clone().add(vb).normalize()
+                bc = vb.clone().add(vc).normalize()
+                ca = vc.clone().add(va).normalize()
+                iab = len(raw_verts)
+                raw_verts.append(ab)
+                ibc = len(raw_verts)
+                raw_verts.append(bc)
+                ica = len(raw_verts)
+                raw_verts.append(ca)
+                next_faces.append((a, iab, ica))
+                next_faces.append((b, ibc, iab))
+                next_faces.append((c, ica, ibc))
+                next_faces.append((iab, ibc, ica))
+            faces = next_faces
+        positions: list[float] = []
+        normals: list[float] = []
+        uvs: list[float] = []
+        indices: list[int] = []
+        for v in raw_verts:
+            positions.append(v.x * radius)
+            positions.append(v.y * radius)
+            positions.append(v.z * radius)
+            normals.append(v.x)
+            normals.append(v.y)
+            normals.append(v.z)
+            u = 0.5 + math.atan2(v.z, v.x) / math.tau
+            vv = 0.5 - math.asin(min(1.0, max(-1.0, v.y))) / math.pi
+            uvs.append(u)
+            uvs.append(vv)
+        for a, b, c in faces:
+            indices.append(a)
+            indices.append(b)
+            indices.append(c)
+        _finish(self, positions, normals, uvs, indices)
+
+
+# ===== TorusKnotGeometry：环面纽结（经典 3D PBR 展示几何体） =====
+class TorusKnotGeometry(core.BufferGeometry):
+    def __init__(self, radius: float = 1.0, tube: float = 0.3,
+                 tubular_segments: int = 64, radial_segments: int = 8,
+                 p: int = 2, q: int = 3):
+        super().__init__()
+        positions: list[float] = []
+        normals: list[float] = []
+        uvs: list[float] = []
+        indices: list[int] = []
+        pf = float(p)
+        qf = float(q)
+        for i in range(tubular_segments + 1):
+            u = float(i) / float(tubular_segments) * pf * math.tau
+            p1 = _knot_point(u, pf, qf, radius)
+            p2 = _knot_point(u + 0.01, pf, qf, radius)
+            tangent = p2.clone().sub(p1).normalize()
+            n_vec = p2.clone().add(p1).normalize()
+            b_vec = tangent.clone().cross(n_vec).normalize()
+            n_vec = b_vec.clone().cross(tangent).normalize()
+            for j in range(radial_segments + 1):
+                v = float(j) / float(radial_segments) * math.tau
+                cx = -tube * math.cos(v)
+                cy = tube * math.sin(v)
+                px = p1.x + cx * n_vec.x + cy * b_vec.x
+                py = p1.y + cx * n_vec.y + cy * b_vec.y
+                pz = p1.z + cx * n_vec.z + cy * b_vec.z
+                positions.append(px)
+                positions.append(py)
+                positions.append(pz)
+                nrm = tm.Vector3(px - p1.x, py - p1.y, pz - p1.z).normalize()
+                normals.append(nrm.x)
+                normals.append(nrm.y)
+                normals.append(nrm.z)
+                uvs.append(float(i) / float(tubular_segments))
+                uvs.append(float(j) / float(radial_segments))
+        for j in range(1, tubular_segments + 1):
+            for i in range(1, radial_segments + 1):
+                a = (radial_segments + 1) * (j - 1) + (i - 1)
+                b = (radial_segments + 1) * j + (i - 1)
+                c = (radial_segments + 1) * j + i
+                d = (radial_segments + 1) * (j - 1) + i
+                indices.append(a)
+                indices.append(b)
+                indices.append(d)
+                indices.append(b)
+                indices.append(c)
+                indices.append(d)
+        _finish(self, positions, normals, uvs, indices)
+
+
+def _knot_point(u: float, p: float, q: float, radius: float) -> tm.Vector3:
+    cu = math.cos(u)
+    su = math.sin(u)
+    qu_over_p = q / p * u
+    cs = math.cos(qu_over_p)
+    x = radius * (2.0 + cs) * 0.5 * cu
+    y = radius * (2.0 + cs) * 0.5 * su
+    z = radius * math.sin(qu_over_p) * 0.5
+    return tm.Vector3(x, y, z)

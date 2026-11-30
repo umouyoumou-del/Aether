@@ -19,6 +19,7 @@
 
 import math
 import tensor
+import tilelang
 from tensor import Tensor
 
 @go("rttensor.Parameters") def _parameters(m: any) -> list[Tensor]
@@ -524,3 +525,470 @@ class BCEWithLogitsLoss:
 
 # 把梯度的总范数限制在 max_norm 以内，返回限制之前的范数
 @go("rttensor.ClipGradNorm") def clip_grad_norm_(params: list[Tensor], max_norm: float) -> float
+
+
+# ===== tilelang 融合层（内核见 tilelang 模块） =====
+
+# 融合线性层：forward 一次完成 分块 GEMM + bias + 激活（tilelang.linear_act）。
+# act 可选 "none" "relu" "gelu" "silu" "tanh" "sigmoid"。
+class TileLinear(Module):
+    in_features: int
+    out_features: int
+    act: str
+    weight: Tensor
+    bias: Tensor?
+    block_m: int
+    block_n: int
+    block_k: int
+
+    def __init__(self, in_features: int, out_features: int, act: str = "gelu", bias: bool = true,
+                 block_m: int = 64, block_n: int = 64, block_k: int = 32):
+        if act not in ["none", "relu", "gelu", "silu", "tanh", "sigmoid"]:
+            raise ValueError(f"未知激活 {act}，可选 none relu gelu silu tanh sigmoid")
+        self.in_features = in_features
+        self.out_features = out_features
+        self.act = act
+        self.block_m = block_m
+        self.block_n = block_n
+        self.block_k = block_k
+        # 与 Linear 相同的初始化：均匀分布 U(-1/√in, 1/√in)
+        bound = 1.0 / math.sqrt(max(in_features, 1))
+        self.weight = tensor.uniform([out_features, in_features], -bound, bound).requires_grad_()
+        self.bias = tensor.uniform([out_features], -bound, bound).requires_grad_() if bias else null
+
+    def forward(self, x: Tensor) -> Tensor:
+        return tilelang.linear_act(x, self.weight, self.bias, self.act,
+                                   self.block_m, self.block_n, self.block_k)
+
+# flash attention 层：QKV 投影与输出投影与 MultiheadAttention 相同，
+# 但注意力打分用 tilelang 的分块在线 softmax——不实例化 [B, H, T, T] 的分数矩阵，
+# 峰值显存从 O(T²) 降到 O(block_q × T)。
+class TileAttention(Module):
+    embed_dim: int
+    num_heads: int
+    causal: bool
+    block_q: int
+    block_k: int
+    qkv: Linear
+    proj: Linear
+
+    def __init__(self, embed_dim: int, num_heads: int, causal: bool = false,
+                 block_q: int = 64, block_k: int = 64):
+        if embed_dim % num_heads != 0:
+            raise ValueError(f"embed_dim（{embed_dim}）必须是 num_heads（{num_heads}）的倍数")
+        self.embed_dim = embed_dim
+        self.num_heads = num_heads
+        self.causal = causal
+        self.block_q = block_q
+        self.block_k = block_k
+        self.qkv = Linear(embed_dim, 3 * embed_dim)
+        self.proj = Linear(embed_dim, embed_dim)
+
+    def forward(self, x: Tensor) -> Tensor:
+        b, t, e = x.size(0), x.size(1), x.size(2)
+        h = self.num_heads
+        d = e // h
+        qkv = self.qkv(x)
+        # [B, T, E] -> [B, H, T, D]
+        q = qkv.narrow(2, 0, e).reshape(b, t, h, d).transpose(1, 2)
+        k = qkv.narrow(2, e, e).reshape(b, t, h, d).transpose(1, 2)
+        v = qkv.narrow(2, 2 * e, e).reshape(b, t, h, d).transpose(1, 2)
+        o = tilelang.attention(q, k, v, self.causal, null, self.block_q, self.block_k)
+        return self.proj(o.transpose(1, 2).reshape(b, t, e))
+
+
+# ===== 现代深度学习扩展模块（RMSNorm / SiLU / GroupNorm / SwiGLU / RoPE / GQA / Decoder / ModernBlock） =====
+
+# 均方根归一化（LLaMA / Qwen / Gemma 等现代大模型的标准归一化层）
+class RMSNorm(Module):
+    normalized_shape: int
+    eps: float
+    weight: Tensor
+
+    def __init__(self, normalized_shape: int, eps: float = 1e-6):
+        self.normalized_shape = normalized_shape
+        self.eps = eps
+        self.weight = tensor.ones(normalized_shape).requires_grad_()
+
+    def forward(self, x: Tensor) -> Tensor:
+        return tensor.rms_norm(x, self.weight, self.eps)
+
+
+# SiLU（Swish）激活层：x * sigmoid(x)
+class SiLU(Module):
+    def forward(self, x: Tensor) -> Tensor:
+        return x.silu()
+
+
+# 组归一化（小批量 CNN / 扩散模型常用）：输入 [N, C, ...]
+class GroupNorm(Module):
+    num_groups: int
+    num_channels: int
+    eps: float
+    weight: Tensor
+    bias: Tensor
+
+    def __init__(self, num_groups: int, num_channels: int, eps: float = 1e-5):
+        if num_channels % num_groups != 0:
+            raise ValueError(f"num_channels（{num_channels}）必须是 num_groups（{num_groups}）的倍数")
+        self.num_groups = num_groups
+        self.num_channels = num_channels
+        self.eps = eps
+        self.weight = tensor.ones(num_channels).requires_grad_()
+        self.bias = tensor.zeros(num_channels).requires_grad_()
+
+    def forward(self, x: Tensor) -> Tensor:
+        n = x.size(0)
+        c = x.size(1)
+        if c != self.num_channels:
+            raise ValueError(f"GroupNorm 期望通道数 {self.num_channels}，得到 {c}")
+        spatial = x.numel() // max(n * c, 1)
+        g = self.num_groups
+        xg = x.reshape(n, g, (c // g) * spatial)
+        mean = xg.mean(dim=2, keepdim=true)
+        xc = xg - mean
+        var = xc.square().mean(dim=2, keepdim=true)
+        xn = (xc / (var + self.eps).sqrt()).reshape(n, c, spatial)
+        w = self.weight.reshape(1, c, 1)
+        b = self.bias.reshape(1, c, 1)
+        return (xn * w + b).reshape(*x.shape)
+
+
+# 残差包装器：forward(x) = x + fn(x)
+class Residual(Module):
+    fn: Module
+
+    def __init__(self, fn: Module):
+        self.fn = fn
+
+    def forward(self, x: Tensor) -> Tensor:
+        return x + self.fn(x)
+
+
+# SwiGLU 门控前馈网络：down(silu(gate(x)) * up(x))
+class SwiGLU(Module):
+    dim: int
+    hidden_dim: int
+    gate_proj: Linear
+    up_proj: Linear
+    down_proj: Linear
+
+    def __init__(self, dim: int, hidden_dim: int = 0, bias: bool = false):
+        self.dim = dim
+        h = hidden_dim if hidden_dim > 0 else int(float(dim) * 8.0 / 3.0)
+        if h < 1:
+            h = max(1, dim)
+        self.hidden_dim = h
+        self.gate_proj = Linear(dim, h, bias=bias)
+        self.up_proj = Linear(dim, h, bias=bias)
+        self.down_proj = Linear(h, dim, bias=bias)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.down_proj(self.gate_proj(x).silu() * self.up_proj(x))
+
+
+# 旋转位置编码（RoPE）：预计算 cos/sin 缓冲，支持任意偏移（配合 KV-Cache 增量解码）
+class RotaryEmbedding(Module):
+    dim: int
+    max_seq_len: int
+    base: float
+    cos_cache: Tensor
+    sin_cache: Tensor
+
+    def __init__(self, dim: int, max_seq_len: int = 2048, base: float = 10000.0):
+        if dim % 2 != 0:
+            raise ValueError(f"RotaryEmbedding 的 dim（{dim}）必须是偶数")
+        self.dim = dim
+        self.max_seq_len = max_seq_len
+        self.base = base
+        half = dim // 2
+        inv_freq_vals: list[float] = []
+        for i in range(half):
+            inv_freq_vals.append(1.0 / (base ** (float(2 * i) / float(dim))))
+        cos_data: list[float] = []
+        sin_data: list[float] = []
+        for pos in range(max_seq_len):
+            for i in range(half):
+                ang = float(pos) * inv_freq_vals[i]
+                cos_data.append(math.cos(ang))
+                sin_data.append(math.sin(ang))
+        # 不设 requires_grad：作为模型缓冲区随 to()/state_dict() 自动迁移
+        self.cos_cache = tensor.tensor(cos_data, [max_seq_len, half])
+        self.sin_cache = tensor.tensor(sin_data, [max_seq_len, half])
+
+    # 对形状为 [B, H, T, D] 的 Q 或 K 施加旋转位置编码
+    def apply(self, x: Tensor, offset: int = 0) -> Tensor:
+        t = x.size(2)
+        d = x.size(3)
+        half = d // 2
+        if offset + t > self.max_seq_len:
+            raise ValueError(f"RoPE 序列长度 {offset + t} 超过 max_seq_len={self.max_seq_len}")
+        dev = x.device
+        cos = self.cos_cache.narrow(0, offset, t).to(dev).reshape(1, 1, t, half)
+        sin = self.sin_cache.narrow(0, offset, t).to(dev).reshape(1, 1, t, half)
+        x1 = x.narrow(3, 0, half)
+        x2 = x.narrow(3, half, half)
+        return tensor.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=3)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.apply(x, 0)
+
+
+# 分组查询注意力（GQA / MQA / MHA），可选 RoPE 旋转位置编码与 KV-Cache 增量推理
+class GroupedQueryAttention(Module):
+    embed_dim: int
+    num_heads: int
+    num_kv_heads: int
+    head_dim: int
+    causal: bool
+    use_rope: bool
+    q_proj: Linear
+    k_proj: Linear
+    v_proj: Linear
+    out_proj: Linear
+    drop: Dropout
+    rope: RotaryEmbedding?
+
+    def __init__(self, embed_dim: int, num_heads: int, num_kv_heads: int = 0,
+                 dropout: float = 0.0, causal: bool = true, use_rope: bool = true,
+                 max_seq_len: int = 2048, bias: bool = false):
+        kv_h = num_kv_heads if num_kv_heads > 0 else num_heads
+        if embed_dim % num_heads != 0:
+            raise ValueError(f"embed_dim（{embed_dim}）必须是 num_heads（{num_heads}）的倍数")
+        if num_heads % kv_h != 0:
+            raise ValueError(f"num_heads（{num_heads}）必须是 num_kv_heads（{kv_h}）的倍数")
+        self.embed_dim = embed_dim
+        self.num_heads = num_heads
+        self.num_kv_heads = kv_h
+        self.head_dim = embed_dim // num_heads
+        self.causal = causal
+        self.use_rope = use_rope
+        self.q_proj = Linear(embed_dim, embed_dim, bias=bias)
+        self.k_proj = Linear(embed_dim, kv_h * self.head_dim, bias=bias)
+        self.v_proj = Linear(embed_dim, kv_h * self.head_dim, bias=bias)
+        self.out_proj = Linear(embed_dim, embed_dim, bias=bias)
+        self.drop = Dropout(dropout)
+        self.rope = RotaryEmbedding(self.head_dim, max_seq_len) if use_rope else null
+
+    def _repeat_kv(self, x: Tensor, b: int, s: int) -> Tensor:
+        rep = self.num_heads // self.num_kv_heads
+        if rep == 1:
+            return x
+        return x.unsqueeze(2).expand(b, self.num_kv_heads, rep, s, self.head_dim).reshape(b, self.num_heads, s, self.head_dim)
+
+    def forward(self, x: Tensor) -> Tensor:
+        out, _, _ = self.forward_cached(x, null, null, 0)
+        return out
+
+    # 支持 KV-Cache 的前向传播：返回 (output, new_k_cache, new_v_cache)
+    def forward_cached(self, x: Tensor, past_k: Tensor? = null, past_v: Tensor? = null,
+                       offset: int = 0) -> (Tensor, Tensor, Tensor):
+        b, t, e = x.size(0), x.size(1), x.size(2)
+        d = self.head_dim
+        q = self.q_proj(x).reshape(b, t, self.num_heads, d).transpose(1, 2)
+        k = self.k_proj(x).reshape(b, t, self.num_kv_heads, d).transpose(1, 2)
+        v = self.v_proj(x).reshape(b, t, self.num_kv_heads, d).transpose(1, 2)
+        if self.rope != null:
+            q = self.rope!.apply(q, offset)
+            k = self.rope!.apply(k, offset)
+        if past_k != null and past_v != null:
+            k = tensor.cat([past_k, k], dim=2)
+            v = tensor.cat([past_v, v], dim=2)
+        s = k.size(2)
+        k_exp = self._repeat_kv(k, b, s)
+        v_exp = self._repeat_kv(v, b, s)
+        scores = (q @ k_exp.transpose(2, 3)) * (1.0 / math.sqrt(d))
+        if self.causal and t > 1:
+            # 生成 [t, s] 的因果掩码，支持 past_k 长度 > 0
+            past_len = s - t
+            dev = x.device
+            row_idx = tensor.arange(float(past_len), float(s), 1.0).to(dev).unsqueeze(1)
+            col_idx = tensor.arange(0.0, float(s), 1.0).to(dev).unsqueeze(0)
+            scores = tensor.masked_fill(scores, col_idx.gt(row_idx), -1e9)
+        att = self.drop(scores.softmax(dim=-1))
+        out = (att @ v_exp).transpose(1, 2).reshape(b, t, e)
+        return (self.out_proj(out), k, v)
+
+
+# Transformer 解码器层（Pre-LN）：因果自注意力 + 交叉注意力 + 前馈网络
+class TransformerDecoderLayer(Module):
+    self_attn: MultiheadAttention
+    cross_attn: CrossAttention
+    norm1: LayerNorm
+    norm2: LayerNorm
+    norm3: LayerNorm
+    ff1: Linear
+    ff2: Linear
+    drop: Dropout
+
+    def __init__(self, d_model: int, nhead: int, dim_feedforward: int = 0, dropout: float = 0.1):
+        ff = dim_feedforward if dim_feedforward > 0 else 4 * d_model
+        self.self_attn = MultiheadAttention(d_model, nhead, dropout, true)
+        self.cross_attn = CrossAttention(d_model, nhead, dropout)
+        self.norm1 = LayerNorm(d_model)
+        self.norm2 = LayerNorm(d_model)
+        self.norm3 = LayerNorm(d_model)
+        self.ff1 = Linear(d_model, ff)
+        self.ff2 = Linear(ff, d_model)
+        self.drop = Dropout(dropout)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.decode(x, x, null, null)
+
+    def decode(self, tgt: Tensor, memory: Tensor, tgt_mask: Tensor? = null,
+               memory_mask: Tensor? = null) -> Tensor:
+        h = tgt + self.drop(self.self_attn.attend(self.norm1(tgt), tgt_mask))
+        h = h + self.drop(self.cross_attn.attend(self.norm2(h), memory, memory_mask))
+        return h + self.drop(self.ff2(self.ff1(self.norm3(h)).gelu()))
+
+
+# 现代大模型 Transformer 块：RMSNorm + GQA(RoPE/KV-Cache) + SwiGLU
+class ModernTransformerBlock(Module):
+    norm1: RMSNorm
+    attn: GroupedQueryAttention
+    norm2: RMSNorm
+    ffn: SwiGLU
+    drop: Dropout
+
+    def __init__(self, d_model: int, nhead: int, num_kv_heads: int = 0,
+                 dim_feedforward: int = 0, dropout: float = 0.0, causal: bool = true,
+                 max_seq_len: int = 2048):
+        self.norm1 = RMSNorm(d_model)
+        self.attn = GroupedQueryAttention(d_model, nhead, num_kv_heads, dropout, causal, true, max_seq_len)
+        self.norm2 = RMSNorm(d_model)
+        self.ffn = SwiGLU(d_model, dim_feedforward)
+        self.drop = Dropout(dropout)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = x + self.drop(self.attn(self.norm1(x)))
+        return h + self.drop(self.ffn(self.norm2(h)))
+
+    def forward_cached(self, x: Tensor, past_k: Tensor? = null, past_v: Tensor? = null,
+                       offset: int = 0) -> (Tensor, Tensor, Tensor):
+        a_out, nk, nv = self.attn.forward_cached(self.norm1(x), past_k, past_v, offset)
+        h = x + self.drop(a_out)
+        return (h + self.drop(self.ffn(self.norm2(h))), nk, nv)
+
+
+# ===== 扩展损失函数 =====
+
+def _reduce_loss(loss: Tensor, reduction: str) -> Tensor:
+    if reduction == "mean":
+        return loss.mean()
+    if reduction == "sum":
+        return loss.sum()
+    if reduction == "none":
+        return loss
+    raise ValueError(f"未知 reduction：{reduction}，可选 mean / sum / none")
+
+
+# 带标签平滑的交叉熵损失（label_smoothing ∈ [0, 1)，可抑制过拟合）
+class LabelSmoothingCrossEntropy:
+    smoothing: float = 0.1
+    reduction: str = "mean"
+
+    def __call__(self, logits: Tensor, target: Tensor) -> Tensor:
+        if self.smoothing <= 0.0:
+            return tensor.cross_entropy(logits, target, self.reduction)
+        log_probs = logits.log_softmax(dim=-1)
+        nll = tensor.nll_loss(log_probs, target, "none")
+        smooth = -log_probs.mean(dim=-1)
+        loss = (1.0 - self.smoothing) * nll + self.smoothing * smooth
+        return _reduce_loss(loss, self.reduction)
+
+
+# Smooth L1 / Huber 损失（对异常值更鲁棒的回归损失）
+class SmoothL1Loss:
+    beta: float = 1.0
+    reduction: str = "mean"
+
+    def __call__(self, pred: Tensor, target: Tensor) -> Tensor:
+        diff = (pred - target).abs()
+        b = max(self.beta, 1e-8)
+        quad = 0.5 * diff.square() / b
+        lin = diff - 0.5 * b
+        loss = tensor.where(diff.lt_scalar(b), quad, lin)
+        return _reduce_loss(loss, self.reduction)
+
+
+# KL 散度损失：log_pred 为对数概率（log_softmax 输出），target_probs 为目标概率分布
+class KLDivLoss:
+    reduction: str = "mean"
+
+    def __call__(self, log_pred: Tensor, target_probs: Tensor) -> Tensor:
+        safe_t = target_probs.clamp(1e-8, 1.0)
+        kl = target_probs * (safe_t.log() - log_pred)
+        per_sample = kl.sum(dim=-1)
+        return _reduce_loss(per_sample, self.reduction)
+
+
+# 余弦相似度损失：1 - cos(x1, x2)（用于对比学习、向量检索微调）
+class CosineSimilarityLoss:
+    eps: float = 1e-8
+    reduction: str = "mean"
+
+    def __call__(self, x1: Tensor, x2: Tensor) -> Tensor:
+        dot = (x1 * x2).sum(dim=-1)
+        n1 = x1.square().sum(dim=-1).sqrt().clamp(self.eps, 1e30)
+        n2 = x2.square().sum(dim=-1).sqrt().clamp(self.eps, 1e30)
+        loss = 1.0 - dot / (n1 * n2)
+        return _reduce_loss(loss, self.reduction)
+
+
+# ===== 参数初始化与梯度裁剪工具 =====
+
+def _fan_in_out(t: Tensor) -> (int, int):
+    if t.ndim < 2:
+        n = max(t.numel(), 1)
+        return (n, n)
+    fan_out = t.size(0)
+    fan_in = t.size(1)
+    if t.ndim > 2:
+        receptive = 1
+        for i in range(2, t.ndim):
+            receptive *= t.size(i)
+        fan_in *= receptive
+        fan_out *= receptive
+    return (max(fan_in, 1), max(fan_out, 1))
+
+# Xavier (Glorot) 均匀分布初始化
+def init_xavier_uniform_(t: Tensor, gain: float = 1.0) -> Tensor:
+    fan_in, fan_out = _fan_in_out(t)
+    bound = gain * math.sqrt(6.0 / float(fan_in + fan_out))
+    with tensor.no_grad():
+        t.copy_(tensor.uniform(t.shape, -bound, bound).to(t.device))
+    return t
+
+# Kaiming (He) 正态分布初始化（适配 ReLU / LeakyReLU）
+def init_kaiming_normal_(t: Tensor, a: float = 0.0) -> Tensor:
+    fan_in, _ = _fan_in_out(t)
+    std = math.sqrt(2.0 / ((1.0 + a * a) * float(fan_in)))
+    with tensor.no_grad():
+        t.copy_((tensor.randn(*t.shape) * std).to(t.device))
+    return t
+
+# 正态分布初始化（Transformer 常用 std=0.02）
+def init_normal_(t: Tensor, mean: float = 0.0, std: float = 0.02) -> Tensor:
+    with tensor.no_grad():
+        t.copy_((tensor.randn(*t.shape) * std + mean).to(t.device))
+    return t
+
+def init_zeros_(t: Tensor) -> Tensor:
+    with tensor.no_grad():
+        t.copy_(tensor.zeros_like(t))
+    return t
+
+def init_ones_(t: Tensor) -> Tensor:
+    with tensor.no_grad():
+        t.copy_(tensor.ones_like(t))
+    return t
+
+# 按绝对值裁剪所有参数的梯度到 [-clip_value, clip_value]
+def clip_grad_value_(params: list[Tensor], clip_value: float):
+    if clip_value <= 0.0:
+        raise ValueError("clip_value 必须是正数")
+    with tensor.no_grad():
+        for p in params:
+            g = p.grad
+            if g != null:
+                g.copy_(g.clamp(-clip_value, clip_value))

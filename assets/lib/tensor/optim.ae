@@ -1,15 +1,18 @@
-# tensor.optim 模块：优化器与学习率调度
+# tensor.optim 模块：优化器、学习率调度与权重指数滑动平均（EMA）
 #
-#     opt = optim.Adam(model.parameters(), lr=0.001)
+#     opt = optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
+#     sched = optim.WarmupCosineLR(opt, warmup_steps=100, total_steps=1000)
 #     for x, y in ...:
 #         loss = loss_fn(model(x), y)
 #         opt.zero_grad()
 #         loss.backward()
 #         opt.step()
+#         sched.step()
 #
 # 每一步对每个参数只运行一次融合的更新运算（在 GPU 上不需要把数据传回内存）。
 
 import math
+import tensor
 from tensor import Tensor
 
 @go("*rttensor.Optimizer")
@@ -40,7 +43,7 @@ def AdamW(params: list[Tensor], lr: float = 0.001, betas: (float, float) = (0.9,
     b1, b2 = betas
     return _adam(params, lr, b1, b2, eps, weight_decay, true)
 
-# ===== 学习率调度：每个 epoch 结束时调用 step() =====
+# ===== 学习率调度：每个 epoch 或 step 结束时调用 step() =====
 
 # 每 step_size 个 epoch 把学习率乘以 gamma
 class StepLR:
@@ -87,3 +90,190 @@ class CosineAnnealingLR:
         t = min(self._epoch, self.t_max)
         lr = self.eta_min + (self._base_lr - self.eta_min) * (1.0 + math.cos(math.pi * t / self.t_max)) / 2.0
         self.optimizer.set_lr(lr)
+
+# 线性学习率调度：在 total_iters 步内从 base_lr * start_factor 线性变化到 base_lr * end_factor
+class LinearLR:
+    optimizer: Optimizer
+    start_factor: float
+    end_factor: float
+    total_iters: int
+    _base_lr: float
+    _step: int = 0
+
+    def __init__(self, optimizer: Optimizer, start_factor: float = 0.3333333333333333,
+                 end_factor: float = 1.0, total_iters: int = 5):
+        if total_iters <= 0:
+            raise ValueError("total_iters 必须是正数")
+        self.optimizer = optimizer
+        self.start_factor = start_factor
+        self.end_factor = end_factor
+        self.total_iters = total_iters
+        self._base_lr = optimizer.lr
+        self.optimizer.set_lr(self._base_lr * start_factor)
+
+    def step(self):
+        self._step += 1
+        t = min(self._step, self.total_iters)
+        factor = self.start_factor + (self.end_factor - self.start_factor) * (float(t) / float(self.total_iters))
+        self.optimizer.set_lr(self._base_lr * factor)
+
+# 线性预热 + 余弦退火（Transformer / LLM 训练的标准调度策略）
+class WarmupCosineLR:
+    optimizer: Optimizer
+    warmup_steps: int
+    total_steps: int
+    eta_min: float
+    _base_lr: float
+    _step: int = 0
+
+    def __init__(self, optimizer: Optimizer, warmup_steps: int, total_steps: int, eta_min: float = 0.0):
+        if total_steps <= 0 or warmup_steps < 0:
+            raise ValueError("total_steps 必须为正数，warmup_steps 不能为负")
+        self.optimizer = optimizer
+        self.warmup_steps = warmup_steps
+        self.total_steps = total_steps
+        self.eta_min = eta_min
+        self._base_lr = optimizer.lr
+        if warmup_steps > 0:
+            self.optimizer.set_lr(self._base_lr / float(warmup_steps))
+
+    def step(self):
+        self._step += 1
+        if self.warmup_steps > 0 and self._step <= self.warmup_steps:
+            lr = self._base_lr * (float(self._step) / float(self.warmup_steps))
+            self.optimizer.set_lr(lr)
+            return
+        decay_steps = max(1, self.total_steps - self.warmup_steps)
+        progress = min(1.0, float(self._step - self.warmup_steps) / float(decay_steps))
+        lr = self.eta_min + (self._base_lr - self.eta_min) * 0.5 * (1.0 + math.cos(math.pi * progress))
+        self.optimizer.set_lr(lr)
+
+# OneCycleLR：超收敛单周期学习率策略（先余弦升到 max_lr，再余弦降到极小值）
+class OneCycleLR:
+    optimizer: Optimizer
+    max_lr: float
+    total_steps: int
+    pct_start: float
+    div_factor: float
+    final_div_factor: float
+    _init_lr: float
+    _min_lr: float
+    _up_steps: int
+    _step: int = 0
+
+    def __init__(self, optimizer: Optimizer, max_lr: float, total_steps: int,
+                 pct_start: float = 0.3, div_factor: float = 25.0, final_div_factor: float = 1e4):
+        if total_steps <= 1:
+            raise ValueError("total_steps 必须大于 1")
+        self.optimizer = optimizer
+        self.max_lr = max_lr
+        self.total_steps = total_steps
+        self.pct_start = pct_start
+        self.div_factor = div_factor
+        self.final_div_factor = final_div_factor
+        self._init_lr = max_lr / div_factor
+        self._min_lr = self._init_lr / final_div_factor
+        self._up_steps = max(1, int(float(total_steps) * pct_start))
+        self.optimizer.set_lr(self._init_lr)
+
+    def step(self):
+        self._step += 1
+        if self._step <= self._up_steps:
+            p = float(self._step) / float(self._up_steps)
+            lr = self._init_lr + (self.max_lr - self._init_lr) * 0.5 * (1.0 - math.cos(math.pi * p))
+        else:
+            down_steps = max(1, self.total_steps - self._up_steps)
+            p = min(1.0, float(self._step - self._up_steps) / float(down_steps))
+            lr = self._min_lr + (self.max_lr - self._min_lr) * 0.5 * (1.0 + math.cos(math.pi * p))
+        self.optimizer.set_lr(lr)
+
+# 指标停滞时自动降低学习率（验证集 loss 不再下降时乘以 factor）
+class ReduceLROnPlateau:
+    optimizer: Optimizer
+    mode: str
+    factor: float
+    patience: int
+    min_lr: float
+    threshold: float
+    _best: float
+    _bad_epochs: int = 0
+    _has_best: bool = false
+
+    def __init__(self, optimizer: Optimizer, mode: str = "min", factor: float = 0.5,
+                 patience: int = 10, min_lr: float = 1e-6, threshold: float = 1e-4):
+        if mode != "min" and mode != "max":
+            raise ValueError("mode 只能是 \"min\" 或 \"max\"")
+        self.optimizer = optimizer
+        self.mode = mode
+        self.factor = factor
+        self.patience = patience
+        self.min_lr = min_lr
+        self.threshold = threshold
+        self._best = 0.0
+
+    def step(self, metric: float):
+        improved = false
+        if not self._has_best:
+            self._best = metric
+            self._has_best = true
+            self._bad_epochs = 0
+            return
+        if self.mode == "min":
+            improved = metric < self._best - self.threshold
+        else:
+            improved = metric > self._best + self.threshold
+        if improved:
+            self._best = metric
+            self._bad_epochs = 0
+        else:
+            self._bad_epochs += 1
+            if self._bad_epochs > self.patience:
+                new_lr = max(self.min_lr, self.optimizer.lr * self.factor)
+                self.optimizer.set_lr(new_lr)
+                self._bad_epochs = 0
+
+# ===== 权重指数滑动平均（EMA）：稳定训练与推理效果 =====
+class EMA:
+    params: list[Tensor]
+    decay: float
+    shadow: list[Tensor]
+    _backup: list[Tensor]
+    _steps: int = 0
+
+    def __init__(self, params: list[Tensor], decay: float = 0.999):
+        if decay < 0.0 or decay >= 1.0:
+            raise ValueError("EMA 的 decay 必须在 [0, 1) 中")
+        self.params = params
+        self.decay = decay
+        self.shadow = []
+        self._backup = []
+        with tensor.no_grad():
+            for p in params:
+                self.shadow.append(p.detach().clone())
+
+    def update(self):
+        self._steps += 1
+        # 前期自适应预热衰减率，避免初始权重拖累
+        d = min(self.decay, float(1 + self._steps) / float(10 + self._steps))
+        with tensor.no_grad():
+            for i in range(len(self.params)):
+                p = self.params[i]
+                s = self.shadow[i]
+                s.copy_(s * d + p.detach() * (1.0 - d))
+
+    # 将 EMA 权重临时应用到模型参数（评估/导出前调用）
+    def apply_to_model(self):
+        self._backup = []
+        with tensor.no_grad():
+            for i in range(len(self.params)):
+                self._backup.append(self.params[i].detach().clone())
+                self.params[i].copy_(self.shadow[i])
+
+    # 恢复训练中的原始模型参数
+    def restore(self):
+        if len(self._backup) != len(self.params):
+            return
+        with tensor.no_grad():
+            for i in range(len(self.params)):
+                self.params[i].copy_(self._backup[i])
+        self._backup = []

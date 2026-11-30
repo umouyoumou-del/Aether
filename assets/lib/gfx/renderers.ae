@@ -1,0 +1,938 @@
+# gfx.renderers 模块：增强型软件渲染器（CPU 光栅化，支持 PBR / 纹理 / 阴影 / 雾效 / 视锥裁剪 / 色调映射）
+#
+# 与 three.js 的 WebGLRenderer 对应，但不依赖 GPU：把场景光栅化到内存帧缓冲。
+# 核心特性：
+# - 透视校正插值（1/w）与正确的 Z-Buffer 深度测试（0 最近，1 最远）
+# - 场景级视锥体裁剪（Frustum Culling）与背面剔除
+# - 材质：Basic / Lambert / Blinn-Phong / PBR (MeshStandardMaterial Cook-Torrance GGX)
+# - 纹理：perspective-correct UV 映射 + 双线性采样（material.map）
+# - 光照：Ambient / Hemisphere / Directional / Point / Spot
+# - 可选方向光阴影贴图（3×3 PCF 软阴影）、深度雾效（Fog / FogExp2）、Alpha 透明混合
+# - 可选 ACES Filmic 色调映射与 sRGB Gamma 校正，以及 2×2 超采样抗锯齿（render_ssaa）
+# - 输出：24 位 BMP（to_bmp / save）或字符画（to_ascii）
+
+import math
+import os
+import gfx.math as tm
+import gfx.core as core
+import gfx.cameras as cams
+import gfx.lights as lights
+import gfx.materials as mats
+
+# 字符画亮度梯度（从暗到亮）
+const ASCII_RAMP = " .:-=+*#%@"
+
+
+# 帧缓冲中一次渲染的灯光快照
+class _LightRecord:
+    kind: int          # 0=ambient 1=directional 2=point 3=hemisphere 4=spot
+    color: tm.Color
+    ground_color: tm.Color
+    intensity: float
+    world_pos: tm.Vector3
+    target: tm.Vector3
+    dir_x: float       # 预计算单位光线方向（方向光：指向光源；聚光灯：照射方向）
+    dir_y: float
+    dir_z: float
+    distance: float
+    decay: float
+    outer_cos: float
+    inner_cos: float
+    cast_shadow: bool
+
+    def __init__(self):
+        self.color = tm.Color()
+        self.ground_color = tm.Color(0.25, 0.22, 0.20)
+        self.world_pos = tm.Vector3()
+        self.target = tm.Vector3()
+        self.dir_x = 0.0
+        self.dir_y = 1.0
+        self.dir_z = 0.0
+        self.distance = 0.0
+        self.decay = 1.0
+        self.outer_cos = 0.866
+        self.inner_cos = 0.92
+        self.cast_shadow = false
+
+
+# ===== SoftwareRenderer：增强型软件渲染器 =====
+class SoftwareRenderer:
+    width: int
+    height: int
+    clear_color: tm.Color
+    framebuffer: list[float]   # RGB 0..1，长度 3*width*height
+    depth: list[float]         # 0..1（0 最近，1 最远）
+    # 渲染选项
+    frustum_culling: bool
+    enable_shadows: bool
+    shadow_map_size: int
+    shadow_bias: float
+    tone_mapping: bool
+    gamma_correct: bool
+    exposure: float
+    # 统计
+    drawn_triangles: int
+    culled_triangles: int
+    culled_meshes: int
+    # 内部状态
+    _near: float
+    _far: float
+    _fog: core.Fog?
+    _has_shadow: bool
+    _shadow_depth: list[float]
+    _shadow_vp: tm.Matrix4
+
+    def __init__(self, width: int, height: int):
+        self.width = width
+        self.height = height
+        self.clear_color = tm.Color(0.0, 0.0, 0.0)
+        self.framebuffer = [0.0] * (width * height * 3)
+        self.depth = [1.0] * (width * height)
+        self.frustum_culling = true
+        self.enable_shadows = false
+        self.shadow_map_size = 128
+        self.shadow_bias = 0.008
+        self.tone_mapping = false
+        self.gamma_correct = false
+        self.exposure = 1.0
+        self.drawn_triangles = 0
+        self.culled_triangles = 0
+        self.culled_meshes = 0
+        self._near = 0.1
+        self._far = 100.0
+        self._fog = null
+        self._has_shadow = false
+        self._shadow_depth = []
+        self._shadow_vp = tm.Matrix4()
+
+    def _clear(self):
+        c = self.clear_color
+        fb = self.framebuffer
+        n = len(fb)
+        i = 0
+        while i < n:
+            fb[i] = c.r
+            fb[i + 1] = c.g
+            fb[i + 2] = c.b
+            i += 3
+        d = self.depth
+        for j in range(len(d)):
+            d[j] = 1.0
+        self.drawn_triangles = 0
+        self.culled_triangles = 0
+        self.culled_meshes = 0
+
+    # 从场景树收集灯光快照（预计算方向，避免像素循环中重复归一化或原地修改）
+    def _collect_lights(self, scene: core.Scene) -> list[_LightRecord]:
+        out: list[_LightRecord] = []
+        stack: list[core.Object3D] = [scene]
+        while len(stack) > 0:
+            node = stack.pop()
+            if not node.visible:
+                continue
+            if node is lights.AmbientLight:
+                rec = _LightRecord()
+                rec.kind = 0
+                rec.color = node.color.clone()
+                rec.intensity = node.intensity
+                out.append(rec)
+            elif node is lights.HemisphereLight:
+                rec = _LightRecord()
+                rec.kind = 3
+                rec.color = node.color.clone()
+                rec.ground_color = node.ground_color.clone()
+                rec.intensity = node.intensity
+                out.append(rec)
+            elif node is lights.DirectionalLight:
+                rec = _LightRecord()
+                rec.kind = 1
+                rec.color = node.color.clone()
+                rec.intensity = node.intensity
+                rec.world_pos = self._world_position(node)
+                rec.target = node.target.clone()
+                # L 指向光源方向（world_pos - target）
+                lv = rec.world_pos.clone().sub(rec.target).normalize()
+                rec.dir_x = lv.x
+                rec.dir_y = lv.y
+                rec.dir_z = lv.z
+                rec.cast_shadow = node.cast_shadow
+                out.append(rec)
+            elif node is lights.PointLight:
+                rec = _LightRecord()
+                rec.kind = 2
+                rec.color = node.color.clone()
+                rec.intensity = node.intensity
+                rec.world_pos = self._world_position(node)
+                rec.distance = node.distance
+                rec.decay = node.decay
+                out.append(rec)
+            elif node is lights.SpotLight:
+                rec = _LightRecord()
+                rec.kind = 4
+                rec.color = node.color.clone()
+                rec.intensity = node.intensity
+                rec.world_pos = self._world_position(node)
+                rec.target = node.target.clone()
+                sv = rec.target.clone().sub(rec.world_pos).normalize()
+                rec.dir_x = sv.x
+                rec.dir_y = sv.y
+                rec.dir_z = sv.z
+                rec.distance = node.distance
+                rec.decay = node.decay
+                rec.outer_cos = math.cos(node.angle)
+                rec.inner_cos = math.cos(node.angle * (1.0 - node.penumbra))
+                out.append(rec)
+            for c in node.children:
+                stack.append(c)
+        return out
+
+    # 节点的世界坐标（世界矩阵的平移分量）
+    def _world_position(self, node: core.Object3D) -> tm.Vector3:
+        e = node.matrix_world.elements
+        return tm.Vector3(e[12], e[13], e[14])
+
+    # 主入口：渲染整个场景
+    def render(self, scene: core.Scene, camera: cams.Camera) -> SoftwareRenderer:
+        bg = scene.background
+        if bg != null:
+            self.clear_color = bg.clone()
+        self._clear()
+        scene.update_matrix_world()
+        camera.update_matrix_world()
+        self._near = camera.near
+        self._far = camera.far
+        self._fog = scene.fog
+        ls = self._collect_lights(scene)
+        cam_pos = self._world_position(camera)
+        view = camera.matrix_world_inverse
+        proj = camera.projection_matrix
+        meshes = scene.collect_meshes()
+
+        # 可选方向光阴影贴图通道
+        self._has_shadow = false
+        if self.enable_shadows:
+            for rec in ls:
+                if rec.kind == 1 and rec.cast_shadow:
+                    self._render_shadow_map(meshes, rec)
+                    self._has_shadow = true
+                    break
+
+        # 视锥剔除 + 不透明优先 / 透明从远到近排序
+        frustum = camera.frustum()
+        opaque: list[core.Mesh] = []
+        transparent: list[(float, core.Mesh)] = []
+        for mesh in meshes:
+            if self.frustum_culling:
+                wbox = mesh.world_bounding_box()
+                if not wbox.is_empty() and not frustum.intersects_box(wbox):
+                    self.culled_meshes += 1
+                    continue
+            if mesh.material.transparent:
+                mp = self._world_position(mesh)
+                d2 = mp.distance_to_sq(cam_pos)
+                transparent.append((d2, mesh))
+            else:
+                opaque.append(mesh)
+
+        for mesh in opaque:
+            self._render_mesh(mesh, view, proj, ls, cam_pos)
+
+        # 透明物体按距相机距离降序排序（画家算法）
+        for i in range(1, len(transparent)):
+            cur = transparent[i]
+            j = i - 1
+            while j >= 0 and transparent[j][0] < cur[0]:
+                transparent[j + 1] = transparent[j]
+                j -= 1
+            transparent[j + 1] = cur
+        for _, mesh in transparent:
+            self._render_mesh(mesh, view, proj, ls, cam_pos)
+
+        # 后处理：色调映射与 sRGB Gamma 校正
+        if self.tone_mapping or self.gamma_correct:
+            self._post_process()
+        return self
+
+    # 2×2 超采样抗锯齿渲染（内部以 2× 分辨率光栅化后降采样到当前帧缓冲）
+    def render_ssaa(self, scene: core.Scene, camera: cams.Camera) -> SoftwareRenderer:
+        hi = SoftwareRenderer(self.width * 2, self.height * 2)
+        hi.clear_color = self.clear_color.clone()
+        hi.frustum_culling = self.frustum_culling
+        hi.enable_shadows = self.enable_shadows
+        hi.shadow_map_size = self.shadow_map_size
+        hi.shadow_bias = self.shadow_bias
+        hi.tone_mapping = false
+        hi.gamma_correct = false
+        hi.exposure = self.exposure
+        hi.render(scene, camera)
+        w = self.width
+        h = self.height
+        hw = hi.width
+        hfb = hi.framebuffer
+        fb = self.framebuffer
+        for y in range(h):
+            y2 = y * 2
+            for x in range(w):
+                x2 = x * 2
+                i00 = (y2 * hw + x2) * 3
+                i10 = i00 + 3
+                i01 = ((y2 + 1) * hw + x2) * 3
+                i11 = i01 + 3
+                dst = (y * w + x) * 3
+                fb[dst] = 0.25 * (hfb[i00] + hfb[i10] + hfb[i01] + hfb[i11])
+                fb[dst + 1] = 0.25 * (hfb[i00 + 1] + hfb[i10 + 1] + hfb[i01 + 1] + hfb[i11 + 1])
+                fb[dst + 2] = 0.25 * (hfb[i00 + 2] + hfb[i10 + 2] + hfb[i01 + 2] + hfb[i11 + 2])
+        self.drawn_triangles = hi.drawn_triangles
+        self.culled_triangles = hi.culled_triangles
+        self.culled_meshes = hi.culled_meshes
+        if self.tone_mapping or self.gamma_correct:
+            self._post_process()
+        return self
+
+    # 方向光阴影深度通道（正交投影）
+    def _render_shadow_map(self, meshes: list[core.Mesh], light: _LightRecord):
+        sz = max(32, self.shadow_map_size)
+        self._shadow_depth = [1.0] * (sz * sz)
+        lcam = cams.OrthographicCamera(-8.0, 8.0, 8.0, -8.0, 0.5, 40.0)
+        lcam.position.copy(light.world_pos)
+        lcam.look_at(light.target)
+        lcam.update_matrix_world()
+        self._shadow_vp = lcam.view_projection_matrix()
+        vp = self._shadow_vp
+        for mesh in meshes:
+            if not mesh.cast_shadow:
+                continue
+            g = mesh.geometry
+            pos = g.attributes.get("position")
+            if pos == null:
+                continue
+            mvp = tm.Matrix4().multiply_matrices(vp, mesh.matrix_world)
+            if g.index != null:
+                idx = g.index!
+                ntris = idx.count() // 3
+                for t in range(ntris):
+                    self._raster_shadow_tri(pos, int(idx.data[t * 3]), int(idx.data[t * 3 + 1]),
+                                            int(idx.data[t * 3 + 2]), mvp, sz)
+            else:
+                ntris = pos.count() // 3
+                for t in range(ntris):
+                    self._raster_shadow_tri(pos, t * 3, t * 3 + 1, t * 3 + 2, mvp, sz)
+
+    def _raster_shadow_tri(self, pos: core.BufferAttribute, i0: int, i1: int, i2: int,
+                           mvp: tm.Matrix4, sz: int):
+        p0 = tm.Vector3(pos.get_x(i0), pos.get_y(i0), pos.get_z(i0)).apply_matrix4(mvp)
+        p1 = tm.Vector3(pos.get_x(i1), pos.get_y(i1), pos.get_z(i1)).apply_matrix4(mvp)
+        p2 = tm.Vector3(pos.get_x(i2), pos.get_y(i2), pos.get_z(i2)).apply_matrix4(mvp)
+        fsz = float(sz)
+        x0 = (p0.x * 0.5 + 0.5) * fsz
+        y0 = (0.5 - p0.y * 0.5) * fsz
+        z0 = p0.z * 0.5 + 0.5
+        x1 = (p1.x * 0.5 + 0.5) * fsz
+        y1 = (0.5 - p1.y * 0.5) * fsz
+        z1 = p1.z * 0.5 + 0.5
+        x2 = (p2.x * 0.5 + 0.5) * fsz
+        y2 = (0.5 - p2.y * 0.5) * fsz
+        z2 = p2.z * 0.5 + 0.5
+        min_x = max(0, int(min(min(x0, x1), x2)))
+        max_x = min(sz - 1, int(max(max(x0, x1), x2)) + 1)
+        min_y = max(0, int(min(min(y0, y1), y2)))
+        max_y = min(sz - 1, int(max(max(y0, y1), y2)) + 1)
+        denom = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(denom) < 1e-9:
+            return
+        inv = 1.0 / denom
+        sbuf = self._shadow_depth
+        for py in range(min_y, max_y + 1):
+            yc = float(py) + 0.5
+            for px in range(min_x, max_x + 1):
+                xc = float(px) + 0.5
+                b1 = ((xc - x0) * (y2 - y0) - (x2 - x0) * (yc - y0)) * inv
+                b2 = ((x1 - x0) * (yc - y0) - (xc - x0) * (y1 - y0)) * inv
+                b0 = 1.0 - b1 - b2
+                if b0 < 0.0 or b1 < 0.0 or b2 < 0.0:
+                    continue
+                z = b0 * z0 + b1 * z1 + b2 * z2
+                idx = py * sz + px
+                if z >= 0.0 and z < sbuf[idx]:
+                    sbuf[idx] = z
+
+    # 3×3 PCF 软阴影采样（返回可见度 0.0=全影 .. 1.0=完全受光）
+    def _shadow_visibility(self, wx: float, wy: float, wz: float) -> float:
+        if not self._has_shadow:
+            return 1.0
+        lp = tm.Vector3(wx, wy, wz).apply_matrix4(self._shadow_vp)
+        u = lp.x * 0.5 + 0.5
+        v = 0.5 - lp.y * 0.5
+        z = lp.z * 0.5 + 0.5
+        if u < 0.0 or u > 1.0 or v < 0.0 or v > 1.0 or z > 1.0:
+            return 1.0
+        sz = max(32, self.shadow_map_size)
+        cx = int(u * float(sz - 1) + 0.5)
+        cy = int(v * float(sz - 1) + 0.5)
+        lit = 0.0
+        bias = self.shadow_bias
+        sbuf = self._shadow_depth
+        for dy in [-1, 0, 1]:
+            yy = min(sz - 1, max(0, cy + dy))
+            row = yy * sz
+            for dx in [-1, 0, 1]:
+                xx = min(sz - 1, max(0, cx + dx))
+                if z - bias <= sbuf[row + xx]:
+                    lit += 1.0
+        return lit / 9.0
+
+    # 渲染单个 Mesh 的所有三角形
+    def _render_mesh(self, mesh: core.Mesh, view: tm.Matrix4, proj: tm.Matrix4,
+                     ls: list[_LightRecord], cam_pos: tm.Vector3):
+        g = mesh.geometry
+        pos = g.attributes.get("position")
+        if pos == null:
+            return
+        material = mesh.material
+        mw = mesh.matrix_world
+        w2view = tm.Matrix4().multiply_matrices(view, mw)
+        normal_mat = tm.Matrix3().get_normal_matrix(mw)
+        has_normals = g.attributes.get("normal") != null
+        has_uvs = g.attributes.get("uv") != null and material.map != null
+        nverts = pos.count()
+        if g.index != null:
+            idx = g.index!
+            ntris = idx.count() // 3
+            for t in range(ntris):
+                i0 = int(idx.data[t * 3])
+                i1 = int(idx.data[t * 3 + 1])
+                i2 = int(idx.data[t * 3 + 2])
+                self._render_triangle(i0, i1, i2, pos, g, w2view, proj, mw, normal_mat,
+                                      material, ls, cam_pos, has_normals, has_uvs, mesh.receive_shadow)
+        else:
+            ntris = nverts // 3
+            for t in range(ntris):
+                self._render_triangle(t * 3, t * 3 + 1, t * 3 + 2, pos, g, w2view, proj, mw, normal_mat,
+                                      material, ls, cam_pos, has_normals, has_uvs, mesh.receive_shadow)
+
+    def _render_triangle(self, i0: int, i1: int, i2: int,
+                         pos: core.BufferAttribute, g: core.BufferGeometry,
+                         w2view: tm.Matrix4, proj: tm.Matrix4, mw: tm.Matrix4,
+                         normal_mat: tm.Matrix3,
+                         material: mats.Material, ls: list[_LightRecord], cam_pos: tm.Vector3,
+                         has_normals: bool, has_uvs: bool, receive_shadow: bool):
+        v0 = self._to_view(pos, i0, w2view)
+        v1 = self._to_view(pos, i1, w2view)
+        v2 = self._to_view(pos, i2, w2view)
+        # 近平面剔除
+        if v0.z > -1e-6 or v1.z > -1e-6 or v2.z > -1e-6:
+            self.culled_triangles += 1
+            return
+        c0 = self._to_clip(v0, proj)
+        c1 = self._to_clip(v1, proj)
+        c2 = self._to_clip(v2, proj)
+        if c0 is null or c1 is null or c2 is null:
+            self.culled_triangles += 1
+            return
+        # 背面剔除（NDC 空间有向面积）
+        nx0 = c0.x / c0.w
+        ny0 = c0.y / c0.w
+        nx1 = c1.x / c1.w
+        ny1 = c1.y / c1.w
+        nx2 = c2.x / c2.w
+        ny2 = c2.y / c2.w
+        area_ndc = (nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0)
+        side = material.side
+        if side == mats.FRONT_SIDE and area_ndc <= 0.0:
+            self.culled_triangles += 1
+            return
+        if side == mats.BACK_SIDE and area_ndc >= 0.0:
+            self.culled_triangles += 1
+            return
+        if area_ndc == 0.0:
+            return
+        self.drawn_triangles += 1
+        fw = float(self.width)
+        fh = float(self.height)
+        s0 = tm.Vector2((nx0 * 0.5 + 0.5) * fw, (0.5 - ny0 * 0.5) * fh)
+        s1 = tm.Vector2((nx1 * 0.5 + 0.5) * fw, (0.5 - ny1 * 0.5) * fh)
+        s2 = tm.Vector2((nx2 * 0.5 + 0.5) * fw, (0.5 - ny2 * 0.5) * fh)
+        if material.wireframe:
+            self._line(s0, s1, material.color)
+            self._line(s1, s2, material.color)
+            self._line(s2, s0, material.color)
+            return
+        w0 = self._world_vertex(pos, i0, mw)
+        w1 = self._world_vertex(pos, i1, mw)
+        w2 = self._world_vertex(pos, i2, mw)
+        if has_normals:
+            n0 = self._world_normal(g, i0, normal_mat)
+            n1 = self._world_normal(g, i1, normal_mat)
+            n2 = self._world_normal(g, i2, normal_mat)
+        else:
+            fn = w1.clone().sub(w0).cross(w2.clone().sub(w0)).normalize()
+            n0 = fn
+            n1 = fn
+            n2 = fn
+        if side == mats.BACK_SIDE or (side == mats.DOUBLE_SIDE and area_ndc < 0.0):
+            n0 = n0.clone().multiply_scalar(-1.0)
+            n1 = n1.clone().multiply_scalar(-1.0)
+            n2 = n2.clone().multiply_scalar(-1.0)
+        uv0 = g.uv(i0) if has_uvs else tm.Vector2(0.0, 0.0)
+        uv1 = g.uv(i1) if has_uvs else tm.Vector2(0.0, 0.0)
+        uv2 = g.uv(i2) if has_uvs else tm.Vector2(0.0, 0.0)
+        self._raster(s0, s1, s2, 1.0 / c0.w, 1.0 / c1.w, 1.0 / c2.w,
+                     v0.z, v1.z, v2.z, w0, w1, w2, n0, n1, n2, uv0, uv1, uv2,
+                     material, ls, cam_pos, receive_shadow)
+
+    def _to_view(self, pos: core.BufferAttribute, i: int, w2view: tm.Matrix4) -> tm.Vector3:
+        return tm.Vector3(pos.get_x(i), pos.get_y(i), pos.get_z(i)).apply_matrix4(w2view)
+
+    def _to_clip(self, v: tm.Vector3, proj: tm.Matrix4) -> tm.Vector4?:
+        e = proj.elements
+        x = v.x
+        y = v.y
+        z = v.z
+        cx = e[0] * x + e[4] * y + e[8] * z + e[12]
+        cy = e[1] * x + e[5] * y + e[9] * z + e[13]
+        cz = e[2] * x + e[6] * y + e[10] * z + e[14]
+        cw = e[3] * x + e[7] * y + e[11] * z + e[15]
+        if cw <= 0.0:
+            return null
+        if cz / cw > 1.0:
+            return null
+        return tm.Vector4(cx, cy, cz, cw)
+
+    def _world_vertex(self, pos: core.BufferAttribute, i: int, mw: tm.Matrix4) -> tm.Vector3:
+        return tm.Vector3(pos.get_x(i), pos.get_y(i), pos.get_z(i)).apply_matrix4(mw)
+
+    # 使用法线矩阵（逆转置 3×3）变换法线：在任意非等比缩放下均精确
+    def _world_normal(self, g: core.BufferGeometry, i: int, normal_mat: tm.Matrix3) -> tm.Vector3:
+        n = g.attributes["normal"]
+        return tm.Vector3(n.get_x(i), n.get_y(i), n.get_z(i)).transform_direction(normal_mat)
+
+    # 透视校正扫描线光栅化 + Z-Buffer + PBR/Phong/Lambert 着色 + 雾效 + Alpha 混合
+    def _raster(self, s0: tm.Vector2, s1: tm.Vector2, s2: tm.Vector2,
+                iw0: float, iw1: float, iw2: float,
+                vz0: float, vz1: float, vz2: float,
+                w0: tm.Vector3, w1: tm.Vector3, w2: tm.Vector3,
+                n0: tm.Vector3, n1: tm.Vector3, n2: tm.Vector3,
+                uv0: tm.Vector2, uv1: tm.Vector2, uv2: tm.Vector2,
+                material: mats.Material, ls: list[_LightRecord], cam_pos: tm.Vector3,
+                receive_shadow: bool):
+        min_x = max(0, int(min(min(s0.x, s1.x), s2.x)))
+        max_x = min(self.width - 1, int(max(max(s0.x, s1.x), s2.x)) + 1)
+        min_y = max(0, int(min(min(s0.y, s1.y), s2.y)))
+        max_y = min(self.height - 1, int(max(max(s0.y, s1.y), s2.y)) + 1)
+        if min_x > max_x or min_y > max_y:
+            return
+        denom = (s1.x - s0.x) * (s2.y - s0.y) - (s2.x - s0.x) * (s1.y - s0.y)
+        if denom == 0.0:
+            return
+        inv = 1.0 / denom
+        span = self._far - self._near
+        inv_span = 1.0 / span if span > 1e-6 else 0.0
+        tex = material.map
+        is_trans = material.transparent
+        alpha = min(1.0, max(0.0, material.opacity))
+        fog = self._fog
+        fb = self.framebuffer
+        zbuf = self.depth
+        w_img = self.width
+        for py in range(min_y, max_y + 1):
+            yc = float(py) + 0.5
+            row_off = py * w_img
+            for px in range(min_x, max_x + 1):
+                xc = float(px) + 0.5
+                b1 = ((xc - s0.x) * (s2.y - s0.y) - (s2.x - s0.x) * (yc - s0.y)) * inv
+                b2 = ((s1.x - s0.x) * (yc - s0.y) - (xc - s0.x) * (s1.y - s0.y)) * inv
+                b0 = 1.0 - b1 - b2
+                if b0 < 0.0 or b1 < 0.0 or b2 < 0.0:
+                    continue
+                # 透视校正插值权重
+                q0 = b0 * iw0
+                q1 = b1 * iw1
+                q2 = b2 * iw2
+                qsum = q0 + q1 + q2
+                if qsum <= 1e-12:
+                    continue
+                inv_q = 1.0 / qsum
+                pw0 = q0 * inv_q
+                pw1 = q1 * inv_q
+                pw2 = q2 * inv_q
+                # 修复后的正确深度：0=近平面，1=远平面
+                z_view = pw0 * vz0 + pw1 * vz1 + pw2 * vz2
+                depth_ndc = min(1.0, max(0.0, (-z_view - self._near) * inv_span))
+                pos_i = row_off + px
+                if depth_ndc >= zbuf[pos_i]:
+                    continue
+                wx = pw0 * w0.x + pw1 * w1.x + pw2 * w2.x
+                wy = pw0 * w0.y + pw1 * w1.y + pw2 * w2.y
+                wz = pw0 * w0.z + pw1 * w1.z + pw2 * w2.z
+                nx = pw0 * n0.x + pw1 * n1.x + pw2 * n2.x
+                ny = pw0 * n0.y + pw1 * n1.y + pw2 * n2.y
+                nz = pw0 * n0.z + pw1 * n1.z + pw2 * n2.z
+                nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if nlen > 1e-9:
+                    inv_n = 1.0 / nlen
+                    nx *= inv_n
+                    ny *= inv_n
+                    nz *= inv_n
+                # 基础反照率（材质颜色 × 可选纹理采样）
+                br = material.color.r
+                bg_c = material.color.g
+                bb = material.color.b
+                if tex != null:
+                    tu = pw0 * uv0.x + pw1 * uv1.x + pw2 * uv2.x
+                    tv = pw0 * uv0.y + pw1 * uv1.y + pw2 * uv2.y
+                    tc = tex.sample(tu, tv)
+                    br *= tc.r
+                    bg_c *= tc.g
+                    bb *= tc.b
+                cr, cg, cb = self._shade_rgb(wx, wy, wz, nx, ny, nz, br, bg_c, bb,
+                                             cam_pos, material, ls, receive_shadow)
+                # 深度雾效
+                if fog != null:
+                    dx_c = cam_pos.x - wx
+                    dy_c = cam_pos.y - wy
+                    dz_c = cam_pos.z - wz
+                    dist_c = math.sqrt(dx_c * dx_c + dy_c * dy_c + dz_c * dz_c)
+                    ff = fog.factor(dist_c)
+                    fc = fog.color
+                    cr = cr + (fc.r - cr) * ff
+                    cg = cg + (fc.g - cg) * ff
+                    cb = cb + (fc.b - cb) * ff
+                base = pos_i * 3
+                if is_trans:
+                    # 源覆盖透明混合（不覆盖不透明深度缓冲）
+                    inv_a = 1.0 - alpha
+                    fb[base] = cr * alpha + fb[base] * inv_a
+                    fb[base + 1] = cg * alpha + fb[base + 1] * inv_a
+                    fb[base + 2] = cb * alpha + fb[base + 2] * inv_a
+                else:
+                    fb[base] = cr
+                    fb[base + 1] = cg
+                    fb[base + 2] = cb
+                    zbuf[pos_i] = depth_ndc
+
+    # 零分配扁平浮点着色器：支持 Basic / Lambert / Blinn-Phong / PBR (Cook-Torrance GGX)
+    def _shade_rgb(self, wx: float, wy: float, wz: float,
+                   nx: float, ny: float, nz: float,
+                   br: float, bg: float, bb: float,
+                   cam_pos: tm.Vector3, material: mats.Material,
+                   ls: list[_LightRecord], receive_shadow: bool) -> (float, float, float):
+        if material is mats.MeshBasicMaterial:
+            return (br, bg, bb)
+        # 视线单位向量 V（不修改 cam_pos！）
+        vx = cam_pos.x - wx
+        vy = cam_pos.y - wy
+        vz = cam_pos.z - wz
+        vlen = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if vlen > 1e-9:
+            inv_v = 1.0 / vlen
+            vx *= inv_v
+            vy *= inv_v
+            vz *= inv_v
+        ndotv = max(0.001, nx * vx + ny * vy + nz * vz)
+
+        # 判断材质类型并初始化自发光
+        or_ = 0.0
+        og = 0.0
+        ob = 0.0
+        pbr = material as? mats.MeshStandardMaterial
+        phong = material as? mats.MeshPhongMaterial
+        lambert = material as? mats.MeshLambertMaterial
+        if pbr != null:
+            or_ = pbr.emissive.r
+            og = pbr.emissive.g
+            ob = pbr.emissive.b
+        elif phong != null:
+            or_ = phong.emissive.r
+            og = phong.emissive.g
+            ob = phong.emissive.b
+        elif lambert != null:
+            or_ = lambert.emissive.r
+            og = lambert.emissive.g
+            ob = lambert.emissive.b
+
+        shadow_vis = 1.0
+        shadow_computed = false
+
+        for rec in ls:
+            lr_c = rec.color.r
+            lg_c = rec.color.g
+            lb_c = rec.color.b
+            inten = rec.intensity
+            if rec.kind == 0:
+                # AmbientLight
+                ao = pbr.ao_intensity if pbr != null else 1.0
+                scale_a = inten * ao
+                or_ += br * lr_c * scale_a
+                og += bg * lg_c * scale_a
+                ob += bb * lb_c * scale_a
+                continue
+            if rec.kind == 3:
+                # HemisphereLight：按法线 Y 分量在地面色与天空色间插值
+                t_hemi = 0.5 * ny + 0.5
+                hr = rec.ground_color.r + (lr_c - rec.ground_color.r) * t_hemi
+                hg = rec.ground_color.g + (lg_c - rec.ground_color.g) * t_hemi
+                hb = rec.ground_color.b + (lb_c - rec.ground_color.b) * t_hemi
+                ao = pbr.ao_intensity if pbr != null else 1.0
+                scale_h = inten * ao
+                or_ += br * hr * scale_h
+                og += bg * hg * scale_h
+                ob += bb * hb * scale_h
+                continue
+
+            # 方向光 / 点光源 / 聚光灯：计算单位入射向量 L 与衰减 att
+            lx = 0.0
+            ly = 0.0
+            lz = 0.0
+            att = 1.0
+            if rec.kind == 1:
+                lx = rec.dir_x
+                ly = rec.dir_y
+                lz = rec.dir_z
+                if receive_shadow and rec.cast_shadow and self._has_shadow:
+                    if not shadow_computed:
+                        shadow_vis = self._shadow_visibility(wx, wy, wz)
+                        shadow_computed = true
+                    att *= shadow_vis
+            else:
+                dx = rec.world_pos.x - wx
+                dy = rec.world_pos.y - wy
+                dz = rec.world_pos.z - wz
+                dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if dist < 1e-9:
+                    continue
+                inv_d = 1.0 / dist
+                lx = dx * inv_d
+                ly = dy * inv_d
+                lz = dz * inv_d
+                if rec.distance > 0.0:
+                    if dist >= rec.distance:
+                        continue
+                    att = (1.0 - dist / rec.distance) ** max(1.0, rec.decay)
+                if rec.kind == 4:
+                    # SpotLight 光锥检测（-L 为光源指向着色点）
+                    cos_t = -(lx * rec.dir_x + ly * rec.dir_y + lz * rec.dir_z)
+                    if cos_t <= rec.outer_cos:
+                        continue
+                    if cos_t < rec.inner_cos and rec.inner_cos > rec.outer_cos:
+                        st = (cos_t - rec.outer_cos) / (rec.inner_cos - rec.outer_cos)
+                        att *= st * st * (3.0 - 2.0 * st)
+
+            ndotl = nx * lx + ny * ly + nz * lz
+            if ndotl <= 0.0:
+                continue
+            rad_r = lr_c * inten * att
+            rad_g = lg_c * inten * att
+            rad_b = lb_c * inten * att
+
+            if pbr != null:
+                # PBR Cook-Torrance GGX 微表面模型
+                metal = pbr.metalness
+                rough = pbr.roughness
+                a = rough * rough
+                a2 = a * a
+                # 半程向量 H = normalize(V + L)
+                hx = vx + lx
+                hy = vy + ly
+                hz = vz + lz
+                hlen = math.sqrt(hx * hx + hy * hy + hz * hz)
+                if hlen > 1e-9:
+                    inv_h = 1.0 / hlen
+                    hx *= inv_h
+                    hy *= inv_h
+                    hz *= inv_h
+                ndoth = max(0.0, nx * hx + ny * hy + nz * hz)
+                hdotv = max(0.0, hx * vx + hy * vy + hz * vz)
+                # GGX 法线分布函数 D
+                denom_d = ndoth * ndoth * (a2 - 1.0) + 1.0
+                ndf = a2 / max(1e-7, math.pi * denom_d * denom_d)
+                # Smith-Schlick 几何遮蔽函数 G
+                k_g = (rough + 1.0) * (rough + 1.0) * 0.125
+                g_v = ndotv / (ndotv * (1.0 - k_g) + k_g)
+                g_l = ndotl / (ndotl * (1.0 - k_g) + k_g)
+                geom = g_v * g_l
+                # Schlick 菲涅耳项 F
+                f0r = 0.04 + (br - 0.04) * metal
+                f0g = 0.04 + (bg - 0.04) * metal
+                f0b = 0.04 + (bb - 0.04) * metal
+                one_m = max(0.0, 1.0 - hdotv)
+                f_pow = one_m * one_m * one_m * one_m * one_m
+                fr = f0r + (1.0 - f0r) * f_pow
+                fg = f0g + (1.0 - f0g) * f_pow
+                fb_f = f0b + (1.0 - f0b) * f_pow
+                spec_denom = max(0.001, 4.0 * ndotv * ndotl)
+                dg = ndf * geom / spec_denom
+                kdr = (1.0 - fr) * (1.0 - metal) / math.pi
+                kdg = (1.0 - fg) * (1.0 - metal) / math.pi
+                kdb = (1.0 - fb_f) * (1.0 - metal) / math.pi
+                or_ += (kdr * br + fr * dg) * rad_r * ndotl
+                og += (kdg * bg + fg * dg) * rad_g * ndotl
+                ob += (kdb * bb + fb_f * dg) * rad_b * ndotl
+            else:
+                # Lambert 漫反射
+                or_ += br * rad_r * ndotl
+                og += bg * rad_g * ndotl
+                ob += bb * rad_b * ndotl
+                # Blinn-Phong 高光
+                if phong != null:
+                    hx = vx + lx
+                    hy = vy + ly
+                    hz = vz + lz
+                    hlen = math.sqrt(hx * hx + hy * hy + hz * hz)
+                    if hlen > 1e-9:
+                        inv_h = 1.0 / hlen
+                        ndoth = (nx * hx + ny * hy + nz * hz) * inv_h
+                        if ndoth > 0.0:
+                            sp = ndoth ** max(1.0, phong.shininess)
+                            or_ += phong.specular.r * rad_r * sp
+                            og += phong.specular.g * rad_g * sp
+                            ob += phong.specular.b * rad_b * sp
+        return (or_, og, ob)
+
+    # 后处理：ACES Filmic 色调映射 + sRGB Gamma 2.2 校正
+    def _post_process(self):
+        fb = self.framebuffer
+        n = len(fb)
+        exp = self.exposure
+        do_tm = self.tone_mapping
+        do_gm = self.gamma_correct
+        inv_gamma = 1.0 / 2.2
+        for i in range(n):
+            v = max(0.0, fb[i] * exp)
+            if do_tm:
+                # Narkowicz ACES Filmic 近似曲线
+                v = (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)
+            v = min(1.0, max(0.0, v))
+            if do_gm:
+                v = v ** inv_gamma
+            fb[i] = v
+
+    # 画线（Bresenham）
+    def _line(self, a: tm.Vector2, b: tm.Vector2, color: tm.Color):
+        x0 = int(a.x)
+        y0 = int(a.y)
+        x1 = int(b.x)
+        y1 = int(b.y)
+        dx = abs(x1 - x0)
+        dy = abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx - dy
+        while true:
+            self._put_pixel(x0, y0, color)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 > -dy:
+                err -= dy
+                x0 += sx
+            if e2 < dx:
+                err += dx
+                y0 += sy
+
+    def _put_pixel(self, x: int, y: int, color: tm.Color):
+        if x < 0 or x >= self.width or y < 0 or y >= self.height:
+            return
+        base = (y * self.width + x) * 3
+        self.framebuffer[base] = color.r
+        self.framebuffer[base + 1] = color.g
+        self.framebuffer[base + 2] = color.b
+
+    # ===== 输出 =====
+
+    def _b(self, v: int) -> u8:
+        return v as u8
+
+    # 24 位 BMP 字节（不依赖任何外部库）
+    def to_bmp(self) -> list[u8]:
+        w = self.width
+        h = self.height
+        row_size = (w * 3 + 3) // 4 * 4
+        data_size = row_size * h
+        out: list[u8] = []
+        out.append(0x42)
+        out.append(0x4D)
+        size = 54 + data_size
+        out.append(self._b(size & 0xFF))
+        out.append(self._b((size >> 8) & 0xFF))
+        out.append(self._b((size >> 16) & 0xFF))
+        out.append(self._b((size >> 24) & 0xFF))
+        for _ in range(4):
+            out.append(0)
+        out.append(54)
+        out.append(0)
+        out.append(0)
+        out.append(0)
+        out.append(40)
+        out.append(0)
+        out.append(0)
+        out.append(0)
+        out.append(self._b(w & 0xFF))
+        out.append(self._b((w >> 8) & 0xFF))
+        out.append(self._b((w >> 16) & 0xFF))
+        out.append(self._b((w >> 24) & 0xFF))
+        out.append(self._b(h & 0xFF))
+        out.append(self._b((h >> 8) & 0xFF))
+        out.append(self._b((h >> 16) & 0xFF))
+        out.append(self._b((h >> 24) & 0xFF))
+        out.append(1)
+        out.append(0)
+        out.append(24)
+        out.append(0)
+        for _ in range(4):
+            out.append(0)
+        out.append(self._b(data_size & 0xFF))
+        out.append(self._b((data_size >> 8) & 0xFF))
+        out.append(self._b((data_size >> 16) & 0xFF))
+        out.append(self._b((data_size >> 24) & 0xFF))
+        for _ in range(16):
+            out.append(0)
+        pad = row_size - w * 3
+        for y in range(h - 1, -1, -1):
+            for x in range(w):
+                base = (y * w + x) * 3
+                r = self.framebuffer[base]
+                g = self.framebuffer[base + 1]
+                b = self.framebuffer[base + 2]
+                out.append(self._b(int(min(1.0, max(0.0, b)) * 255.0 + 0.5)))
+                out.append(self._b(int(min(1.0, max(0.0, g)) * 255.0 + 0.5)))
+                out.append(self._b(int(min(1.0, max(0.0, r)) * 255.0 + 0.5)))
+            for _ in range(pad):
+                out.append(0)
+        return out
+
+    # 保存为 BMP 文件
+    def save(self, path: str) -> SoftwareRenderer:
+        os.write_bytes(path, self.to_bmp())
+        return self
+
+    # 字符画预览（亮度映射到 ASCII_RAMP）
+    def to_ascii(self, width_chars: int = 0) -> str:
+        step = 1 if width_chars <= 0 else max(1, self.width // width_chars)
+        rows = max(1, self.height // step // 2)
+        lines: list[str] = []
+        for row in range(rows):
+            line = ""
+            for col in range(self.width // step):
+                lum = 0.0
+                cnt = 0
+                base_y = row * step * 2
+                base_x = col * step
+                for dy in range(0, step * 2, max(1, step // 2)):
+                    for dx in range(0, step, max(1, step // 2)):
+                        yy = base_y + dy
+                        xx = base_x + dx
+                        if yy < self.height and xx < self.width:
+                            b = (yy * self.width + xx) * 3
+                            lum += 0.299 * self.framebuffer[b] + 0.587 * self.framebuffer[b + 1] + 0.114 * self.framebuffer[b + 2]
+                            cnt += 1
+                if cnt == 0:
+                    continue
+                lum /= cnt
+                idx = int(lum * (len(ASCII_RAMP) - 1) + 0.5)
+                if idx < 0:
+                    idx = 0
+                if idx > len(ASCII_RAMP) - 1:
+                    idx = len(ASCII_RAMP) - 1
+                line += ASCII_RAMP[idx]
+            lines.append(line)
+        return "\n".join(lines)

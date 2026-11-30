@@ -1,0 +1,117 @@
+# 增强型深度学习框架综合测试：现代 Transformer 组件、损失函数、学习率调度器、EMA 与 TileLang 融合
+import math
+import tensor
+import tensor.nn as nn
+import tensor.optim as optim
+import tilelang as tl
+from tensor import Tensor
+
+tensor.manual_seed(42)
+
+# ===== 1. RMSNorm / SiLU / GroupNorm / SwiGLU / Residual =====
+x = tensor.randn(2, 6, 16)
+rn = nn.RMSNorm(16)
+print("RMSNorm:", rn(x).shape)
+
+gn = nn.GroupNorm(4, 8)
+img = tensor.randn(2, 8, 4, 4)
+print("GroupNorm:", gn(img).shape)
+
+swiglu = nn.SwiGLU(16, 32)
+print("SwiGLU:", swiglu(x).shape, swiglu.num_parameters())
+
+res = nn.Residual(nn.Sequential(nn.Linear(16, 16), nn.SiLU()))
+print("Residual:", res(x).shape)
+
+# ===== 2. RoPE + GroupedQueryAttention + KV-Cache 一致性 =====
+gqa = nn.GroupedQueryAttention(16, 4, num_kv_heads=2, causal=true, use_rope=true, max_seq_len=64)
+gqa.eval()
+seq = tensor.randn(1, 5, 16)
+full_out = gqa(seq)
+# 增量 KV-Cache：先输入前 3 个 token，再输入后 2 个 token
+out_a, pk, pv = gqa.forward_cached(seq.narrow(1, 0, 3), null, null, 0)
+out_b, pk2, pv2 = gqa.forward_cached(seq.narrow(1, 3, 2), pk, pv, 3)
+cached_out = tensor.cat([out_a, out_b], dim=1)
+print("GQA KV-Cache 一致:", full_out.allclose(cached_out, atol=1e-5))
+
+# ===== 3. TransformerDecoderLayer & ModernTransformerBlock =====
+dec = nn.TransformerDecoderLayer(16, 4, dropout=0.0)
+mem = tensor.randn(1, 7, 16)
+print("Decoder:", dec.decode(seq, mem).shape)
+
+mblock = nn.ModernTransformerBlock(16, 4, num_kv_heads=2, dim_feedforward=32)
+m_out = mblock(seq)
+m_out.sum().backward()
+print("ModernBlock:", m_out.shape, mblock.num_parameters() > 0)
+
+# ===== 4. 扩展损失函数 + 初始化 + 梯度值裁剪 =====
+logits = tensor.randn(4, 5).requires_grad_()
+targets = tensor.from_ints([0, 2, 1, 4])
+ls_loss = nn.LabelSmoothingCrossEntropy(0.1)(logits, targets)
+ls_loss.backward()
+nn.clip_grad_value_([logits], 0.5)
+print("LabelSmoothing:", ls_loss.item() > 0.0, logits.grad!.abs().max().item() <= 0.5001)
+
+pred = tensor.tensor([1.0, 2.5, -1.0])
+gt = tensor.tensor([1.0, 1.0, 0.0])
+print("SmoothL1:", nn.SmoothL1Loss(1.0)(pred, gt).item() > 0.0)
+
+log_p = tensor.randn(3, 4).log_softmax(dim=-1)
+tgt_p = tensor.randn(3, 4).softmax(dim=-1)
+print("KLDiv:", nn.KLDivLoss()(log_p, tgt_p).item() >= -1e-5)
+
+v1 = tensor.tensor([1.0, 0.0, 0.0], [1, 3])
+v2 = tensor.tensor([1.0, 0.0, 0.0], [1, 3])
+print("CosineLoss 相同向量接近0:", nn.CosineSimilarityLoss()(v1, v2).item() < 1e-5)
+
+w_init = tensor.zeros(8, 16)
+nn.init_xavier_uniform_(w_init)
+nn.init_kaiming_normal_(w_init)
+print("Init 非零:", w_init.abs().sum().item() > 0.0)
+
+# ===== 5. 学习率调度器与 EMA =====
+p_dummy = tensor.randn(4, 4).requires_grad_()
+opt = optim.AdamW([p_dummy], lr=0.01)
+wc = optim.WarmupCosineLR(opt, warmup_steps=5, total_steps=20, eta_min=1e-4)
+for _ in range(5):
+    wc.step()
+lr_peak = opt.lr
+for _ in range(15):
+    wc.step()
+lr_end = opt.lr
+print("WarmupCosineLR:", abs(lr_peak - 0.01) < 1e-6, abs(lr_end - 1e-4) < 1e-5)
+
+opt2 = optim.AdamW([p_dummy], lr=0.01)
+oc = optim.OneCycleLR(opt2, max_lr=0.1, total_steps=10)
+for _ in range(10):
+    oc.step()
+print("OneCycleLR 完成:", opt2.lr < 0.01)
+
+opt3 = optim.AdamW([p_dummy], lr=0.1)
+plat = optim.ReduceLROnPlateau(opt3, mode="min", factor=0.5, patience=2)
+plat.step(1.0)
+plat.step(1.0)
+plat.step(1.0)
+plat.step(1.0)
+print("ReduceLROnPlateau 降 lr:", abs(opt3.lr - 0.05) < 1e-6)
+
+ema = optim.EMA([p_dummy], decay=0.9)
+with tensor.no_grad():
+    p_dummy.copy_(tensor.ones(4, 4))
+ema.update()
+ema.apply_to_model()
+ema.restore()
+print("EMA 恢复正常:", p_dummy.mean().item() > 0.99)
+
+# ===== 6. TileLang 块级融合 epilogue 与 rms_norm_linear =====
+tx = tensor.randn(6, 12)
+tw = tensor.randn(8, 12)
+tb = tensor.randn(8)
+fused = tl.linear_act(tx, tw, tb, "silu", block_m=4, block_n=4, block_k=6)
+ref = tensor.linear(tx, tw, tb).silu()
+print("TileLang linear_act 融合一致:", fused.allclose(ref, atol=1e-4))
+
+nw = tensor.ones(12)
+rnl = tl.rms_norm_linear(tx, nw, tw, tb, 1e-6, "gelu", 4, 4, 6)
+rnl_ref = tensor.linear(tensor.rms_norm(tx, nw, 1e-6), tw, tb).gelu()
+print("TileLang rms_norm_linear 一致:", rnl.allclose(rnl_ref, atol=1e-4))

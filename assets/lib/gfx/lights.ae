@@ -1,0 +1,125 @@
+# gfx.lights 模块：灯光
+#
+# 灯光也是 Object3D，可以直接加进场景树。软件渲染器支持五种：
+# - AmbientLight：环境光，对所有方向均匀补光
+# - HemisphereLight：半球光，按表面法线 Y 分量在天空色与地面色之间插值
+# - DirectionalLight：方向光（太阳光），方向从 position 指向 target（默认原点），支持阴影投射标记
+# - PointLight：点光源，从 position 向四周发光，随距离衰减
+# - SpotLight：聚光灯，从 position 指向 target，带光锥角（angle）与半影柔和过渡（penumbra）
+
+import math
+import gfx.math as tm
+import gfx.core as core
+
+
+# ===== Light：灯光基类 =====
+class Light(core.Object3D):
+    color: tm.Color
+    intensity: float
+    cast_shadow: bool
+
+    def __init__(self, color: tm.Color? = null, intensity: float = 1.0,
+                 name: str = ""):
+        super().__init__(name)
+        if color == null:
+            self.color = tm.Color(1.0, 1.0, 1.0)
+        else:
+            self.color = color.clone()
+        self.intensity = intensity
+        self.cast_shadow = false
+
+
+# ===== AmbientLight：环境光 =====
+class AmbientLight(Light):
+    def __init__(self, color: tm.Color? = null, intensity: float = 1.0):
+        super().__init__(color, intensity, "AmbientLight")
+
+
+# ===== HemisphereLight：半球环境光（天空色 + 地面色） =====
+class HemisphereLight(Light):
+    ground_color: tm.Color
+
+    def __init__(self, sky_color: tm.Color? = null, ground_color: tm.Color? = null,
+                 intensity: float = 1.0):
+        super().__init__(sky_color, intensity, "HemisphereLight")
+        if ground_color == null:
+            self.ground_color = tm.Color(0.25, 0.22, 0.20)
+        else:
+            self.ground_color = ground_color.clone()
+
+
+# ===== DirectionalLight：方向光 =====
+class DirectionalLight(Light):
+    target: tm.Vector3
+
+    def __init__(self, color: tm.Color? = null, intensity: float = 1.0):
+        super().__init__(color, intensity, "DirectionalLight")
+        self.target = tm.Vector3()
+
+    # 光线方向（从光源位置指向 target 的单位向量；修复了原版原地修改 self.target 的 bug）
+    def direction(self) -> tm.Vector3:
+        return self.target.clone().sub(self.position).normalize()
+
+
+# ===== PointLight：点光源 =====
+class PointLight(Light):
+    distance: float
+    decay: float
+
+    def __init__(self, color: tm.Color? = null, intensity: float = 1.0,
+                 distance: float = 0.0, decay: float = 1.0):
+        super().__init__(color, intensity, "PointLight")
+        self.distance = distance
+        self.decay = decay
+
+    # 从点光源到某点的衰减系数（distance=0 表示不衰减）
+    def attenuation(self, point: tm.Vector3) -> float:
+        if self.distance == 0.0:
+            return 1.0
+        d = self.position.distance_to(point)
+        if d >= self.distance:
+            return 0.0
+        return (1.0 - d / self.distance) ** max(1.0, self.decay)
+
+
+# ===== SpotLight：聚光灯 =====
+class SpotLight(Light):
+    target: tm.Vector3
+    distance: float
+    angle: float      # 外锥半角（弧度），默认 pi/6 (30°)
+    penumbra: float   # 半影柔和比例 0..1
+    decay: float
+
+    def __init__(self, color: tm.Color? = null, intensity: float = 1.0,
+                 distance: float = 0.0, angle: float = math.pi / 6.0,
+                 penumbra: float = 0.2, decay: float = 1.0):
+        super().__init__(color, intensity, "SpotLight")
+        self.target = tm.Vector3()
+        self.distance = distance
+        self.angle = angle
+        self.penumbra = min(1.0, max(0.0, penumbra))
+        self.decay = decay
+
+    def direction(self) -> tm.Vector3:
+        return self.target.clone().sub(self.position).normalize()
+
+    # 综合距离衰减与光锥柔和衰减
+    def attenuation(self, point: tm.Vector3) -> float:
+        att = 1.0
+        if self.distance > 0.0:
+            d = self.position.distance_to(point)
+            if d >= self.distance:
+                return 0.0
+            att = (1.0 - d / self.distance) ** max(1.0, self.decay)
+        to_pt = point.clone().sub(self.position).normalize()
+        spot_dir = self.direction()
+        cos_theta = spot_dir.dot(to_pt)
+        outer_cos = math.cos(self.angle)
+        if cos_theta <= outer_cos:
+            return 0.0
+        inner_cos = math.cos(self.angle * (1.0 - self.penumbra))
+        if cos_theta >= inner_cos or inner_cos <= outer_cos:
+            return att
+        t = (cos_theta - outer_cos) / (inner_cos - outer_cos)
+        # smoothstep
+        return att * (t * t * (3.0 - 2.0 * t))

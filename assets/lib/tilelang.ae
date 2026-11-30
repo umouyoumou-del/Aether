@@ -1,0 +1,272 @@
+# tilelang 模块：块级内核语言（TileLang 风格），深度学习框架的分块计算层
+#
+# TileLang 的核心思想：把一个内核的输出按 block（块）划分成 grid，逐块调度执行，
+# 在块内做局部累加/融合。本模块把这一思想嫁接到 tensor 上：
+#
+#   - 一个 Kernel 描述块大小（block_m × block_n × block_k），grid 由输入形状自动推出；
+#   - 原语（gemm / linear_act / rms_norm_linear / attention）在块上执行；
+#   - 块级执行让"融合"成为可能：线性层 + bias + 激活直接在输出块上融合执行（tile epilogue），
+#     注意力用在线 softmax（flash attention）——峰值显存从 O(T²) 降到 O(block_q × block_k)。
+#
+# 所有内核都是普通的 Tensor 运算组合，自动对齐输入张量设备（CPU / GPU），且全程可自动求导。
+
+import math
+import tensor
+from tensor import Tensor
+
+# ===== 块调度 =====
+
+# TileLang 的 T.ceildiv：向上取整除法（grid 大小的计算）
+def ceildiv(a: int, b: int) -> int:
+    return (a + b - 1) // b
+
+# 一个块调度计划：输入形状 [M, N] 按 (block_m, block_n) 划分成 grid_m × grid_n 个块。
+class Grid:
+    grid_m: int
+    grid_n: int
+    block_m: int
+    block_n: int
+    m: int
+    n: int
+
+    def __init__(self, m: int, n: int, block_m: int, block_n: int):
+        self.grid_m = max(1, ceildiv(m, block_m))
+        self.grid_n = max(1, ceildiv(n, block_n))
+        self.block_m = block_m
+        self.block_n = block_n
+        self.m = m
+        self.n = n
+
+    # 块数量
+    def num_blocks(self) -> int:
+        return self.grid_m * self.grid_n
+
+    # 第 i 个块的左上角下标与实际块大小（边缘块可能不满）
+    def block(self, i: int) -> (int, int, int, int):
+        bi = i % self.grid_m
+        bj = i // self.grid_m
+        m0 = bi * self.block_m
+        n0 = bj * self.block_n
+        return m0, n0, min(self.block_m, self.m - m0), min(self.block_n, self.n - n0)
+
+# ===== 内核 =====
+
+# TileLang 的 T.Kernel：一个块大小配置，方法按块执行对应计算。
+# block_m/block_n/block_k 是 GEMM 的块大小；block_m/block_n 同时用作注意力的 block_q/block_k。
+class Kernel:
+    block_m: int
+    block_n: int
+    block_k: int
+
+    def __init__(self, block_m: int = 64, block_n: int = 64, block_k: int = 32):
+        if block_m <= 0 or block_n <= 0 or block_k <= 0:
+            raise ValueError("块的三个大小都必须是正数")
+        self.block_m = block_m
+        self.block_n = block_n
+        self.block_k = block_k
+
+    # 分块 GEMM：a @ b（trans_b=true 时先转置 b，即 nn.Linear 的 x @ Wᵀ 形式）
+    def gemm(self, a: Tensor, b: Tensor, trans_b: bool = false) -> Tensor:
+        return gemm(a, b, self.block_m, self.block_n, self.block_k, trans_b)
+
+    # 融合内核：线性层（分块 GEMM + bias）+ 激活，在每个输出块上就地融合
+    def linear(self, x: Tensor, weight: Tensor, bias: Tensor? = null, act: str = "none") -> Tensor:
+        return linear_act(x, weight, bias, act, self.block_m, self.block_n, self.block_k)
+
+    # 融合内核：RMSNorm + 分块线性层 + 激活
+    def rms_norm_linear(self, x: Tensor, norm_weight: Tensor, weight: Tensor,
+                        bias: Tensor? = null, eps: float = 1e-6, act: str = "none") -> Tensor:
+        return rms_norm_linear(x, norm_weight, weight, bias, eps, act,
+                               self.block_m, self.block_n, self.block_k)
+
+    # flash attention：分块在线 softmax（支持 2D / 3D / 4D）
+    def attention(self, q: Tensor, k: Tensor, v: Tensor, causal: bool = false,
+                  scale: float? = null, attn_mask: Tensor? = null) -> Tensor:
+        return attention(q, k, v, causal, scale, self.block_m, self.block_n, attn_mask)
+
+# ===== 内部辅助 =====
+
+def _apply_act(y: Tensor, act: str) -> Tensor:
+    if act == "none":
+        return y
+    if act == "relu":
+        return y.relu()
+    if act == "gelu":
+        return y.gelu()
+    if act == "silu":
+        return y.silu()
+    if act == "tanh":
+        return y.tanh()
+    if act == "sigmoid":
+        return y.sigmoid()
+    raise ValueError(f"未知激活 {act}，可选 none relu gelu silu tanh sigmoid")
+
+# ===== 原语 =====
+
+# 分块 GEMM：把 [M, K] @ [K, N] 按 (block_m, block_n, block_k) 三层循环调度。
+# 自动对齐输入张量所在设备（避免 default_device 与张量设备不一致报错）。
+def gemm(a: Tensor, b: Tensor, block_m: int = 64, block_n: int = 64, block_k: int = 32, trans_b: bool = false) -> Tensor:
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError(f"gemm 只支持二维张量，得到 {a.ndim} 维与 {b.ndim} 维")
+    if trans_b:
+        b = b.transpose(0, 1)
+    m = a.size(0)
+    n = b.size(1)
+    k_total = a.size(1)
+    dev = a.device
+    rows: list[Tensor] = []
+    m0 = 0
+    while m0 < m:
+        bm = min(block_m, m - m0)
+        a_tile = a.narrow(0, m0, bm)
+        cols: list[Tensor] = []
+        n0 = 0
+        while n0 < n:
+            bn = min(block_n, n - n0)
+            # 这个输出块的累加器（TileLang 的 T.alloc_fragment），对齐到输入设备
+            acc = tensor.zeros(bm, bn).to(dev)
+            k0 = 0
+            while k0 < k_total:
+                bk = min(block_k, k_total - k0)
+                acc = acc + a_tile.narrow(1, k0, bk).matmul(b.narrow(0, k0, bk).narrow(1, n0, bn))
+                k0 += block_k
+            cols.append(acc)
+            n0 += block_n
+        rows.append(tensor.cat(cols, 1))
+        m0 += block_m
+    return tensor.cat(rows, 0)
+
+# 融合内核：线性层 + bias + 激活（真正的块级 epilogue 融合）。
+# act 可以是 "none" "relu" "gelu" "silu" "tanh" "sigmoid"。
+# 支持 2D [M, E] 以及任意前导批次维（如 3D [B, T, E]）。
+def linear_act(x: Tensor, weight: Tensor, bias: Tensor? = null, act: str = "none",
+               block_m: int = 64, block_n: int = 64, block_k: int = 32) -> Tensor:
+    if act not in ["none", "relu", "gelu", "silu", "tanh", "sigmoid"]:
+        raise ValueError(f"未知激活 {act}，可选 none relu gelu silu tanh sigmoid")
+    if x.ndim == 3:
+        b = x.size(0)
+        t = x.size(1)
+        e = x.size(2)
+        flat = x.reshape(b * t, e)
+        y = linear_act(flat, weight, bias, act, block_m, block_n, block_k)
+        return y.reshape(b, t, y.size(1))
+    if x.ndim != 2 or weight.ndim != 2:
+        raise ValueError(f"linear_act 需要 2D/3D 输入与 2D 权重，得到 {x.ndim}D 与 {weight.ndim}D")
+    w_t = weight.transpose(0, 1)
+    m = x.size(0)
+    n = weight.size(0)
+    k_total = x.size(1)
+    dev = x.device
+    rows: list[Tensor] = []
+    m0 = 0
+    while m0 < m:
+        bm = min(block_m, m - m0)
+        x_tile = x.narrow(0, m0, bm)
+        cols: list[Tensor] = []
+        n0 = 0
+        while n0 < n:
+            bn = min(block_n, n - n0)
+            acc = tensor.zeros(bm, bn).to(dev)
+            k0 = 0
+            while k0 < k_total:
+                bk = min(block_k, k_total - k0)
+                acc = acc + x_tile.narrow(1, k0, bk).matmul(w_t.narrow(0, k0, bk).narrow(1, n0, bn))
+                k0 += block_k
+            # 块级 epilogue：就地加偏置并执行激活
+            if bias != null:
+                acc = acc + bias.narrow(0, n0, bn)
+            acc = _apply_act(acc, act)
+            cols.append(acc)
+            n0 += block_n
+        rows.append(tensor.cat(cols, 1))
+        m0 += block_m
+    return tensor.cat(rows, 0)
+
+# 融合内核：RMSNorm + 分块线性层 + 激活（现代 Transformer 常用前置归一化投影）
+def rms_norm_linear(x: Tensor, norm_weight: Tensor, weight: Tensor, bias: Tensor? = null,
+                    eps: float = 1e-6, act: str = "none",
+                    block_m: int = 64, block_n: int = 64, block_k: int = 32) -> Tensor:
+    xn = tensor.rms_norm(x, norm_weight, eps)
+    return linear_act(xn, weight, bias, act, block_m, block_n, block_k)
+
+# flash attention：分块在线 softmax（单个头的 [Tq, Tk, D] 版本）。
+# 每个 q 块只维护行最大值 m、指数和 l 与输出累加器 acc（online softmax），
+# 峰值显存从 O(Tq × Tk) 降到 O(block_q × block_k)。
+# 可选 attn_mask：[Tq, Tk] 的加性掩码（允许位置为 0，屏蔽位置为 -1e9）。
+def _attention_2d(q: Tensor, k: Tensor, v: Tensor, causal: bool, scale: float,
+                  block_q: int, block_k: int, attn_mask: Tensor? = null) -> Tensor:
+    tq = q.size(0)
+    tk = k.size(0)
+    d = q.size(1)
+    dev = q.device
+    outs: list[Tensor] = []
+    q0 = 0
+    while q0 < tq:
+        bq = min(block_q, tq - q0)
+        q_tile = q.narrow(0, q0, bq)
+        # 每个有效的 q 块最后能看到的 k 列上界（因果掩码：列 ≤ 行的全局下标）
+        k_limit = tk
+        if causal:
+            k_limit = min(tk, q0 + bq)
+        m = tensor.full([bq, 1], -1e30).to(dev)
+        l = tensor.zeros(bq, 1).to(dev)
+        acc = tensor.zeros(bq, d).to(dev)
+        k0 = 0
+        while k0 < k_limit:
+            bk = min(block_k, k_limit - k0)
+            k_tile = k.narrow(0, k0, bk)
+            # 本块的分数 [bq, bk]
+            s = q_tile.matmul(k_tile.transpose(0, 1)) * scale
+            # 因果掩码：全局行下标 ≥ 全局列下标才可见
+            if causal:
+                row_idx = tensor.arange(float(q0), float(q0 + bq), 1.0).to(dev).unsqueeze(1)
+                col_idx = tensor.arange(float(k0), float(k0 + bk), 1.0).to(dev).unsqueeze(0)
+                s = tensor.masked_fill(s, col_idx.gt(row_idx), -1e30)
+            if attn_mask != null:
+                s = s + attn_mask.narrow(0, q0, bq).narrow(1, k0, bk).to(dev)
+            # 在线 softmax：更新行最大值，重缩放旧累加器
+            m_new = m.maximum(s.max(1, keepdim=true))
+            alpha = (m - m_new).exp()
+            p = (s - m_new).exp()
+            l = alpha * l + p.sum(1, keepdim=true)
+            acc = acc * alpha + p.matmul(v.narrow(0, k0, bk))
+            m = m_new
+            k0 += block_k
+        # l == 0 的行（完全没有可见列）输出 0 而不是除零
+        l_safe = l + l.eq(tensor.zeros_like(l))
+        outs.append(acc / l_safe)
+        q0 += block_q
+    return tensor.cat(outs, 0)
+
+# flash attention：支持 [T, D]（单条）、[B, T, D]（单头批量）与 [B, H, T, D]（多头）。
+# scale 不给时用 1/√D（与 Transformer 一致）。
+def attention(q: Tensor, k: Tensor, v: Tensor, causal: bool = false, scale: float? = null,
+              block_q: int = 64, block_k: int = 64, attn_mask: Tensor? = null) -> Tensor:
+    if q.ndim == 2:
+        sc = scale ?? 1.0 / math.sqrt(q.size(1))
+        return _attention_2d(q, k, v, causal, sc, block_q, block_k, attn_mask)
+    if q.ndim == 3:
+        sc = scale ?? 1.0 / math.sqrt(q.size(2))
+        b = q.size(0)
+        outs: list[Tensor] = []
+        for i in range(b):
+            outs.append(_attention_2d(q.narrow(0, i, 1).squeeze(0),
+                                      k.narrow(0, i, 1).squeeze(0),
+                                      v.narrow(0, i, 1).squeeze(0),
+                                      causal, sc, block_q, block_k, attn_mask))
+        return tensor.stack(outs, 0)
+    if q.ndim == 4:
+        sc = scale ?? 1.0 / math.sqrt(q.size(3))
+        b = q.size(0)
+        h = q.size(1)
+        outs_b: list[Tensor] = []
+        for i in range(b):
+            heads: list[Tensor] = []
+            for j in range(h):
+                heads.append(_attention_2d(q.narrow(0, i, 1).squeeze(0).narrow(0, j, 1).squeeze(0),
+                                           k.narrow(0, i, 1).squeeze(0).narrow(0, j, 1).squeeze(0),
+                                           v.narrow(0, i, 1).squeeze(0).narrow(0, j, 1).squeeze(0),
+                                           causal, sc, block_q, block_k, attn_mask))
+            outs_b.append(tensor.stack(heads, 0))
+        return tensor.stack(outs_b, 0)
+    raise ValueError(f"attention 只支持 2/3/4 维张量，得到 {q.ndim} 维")

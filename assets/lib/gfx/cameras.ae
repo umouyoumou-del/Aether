@@ -1,0 +1,154 @@
+# gfx.cameras 模块：透视相机、正交相机与轨道控制器（OrbitControls）
+#
+# 相机也是 Object3D：position 决定机位，rotation/look_at 决定朝向。渲染前需要调用
+# update_projection_matrix()（改变 fov、near、far、缩放后）。
+
+import math
+import gfx.math as tm
+import gfx.core as core
+
+
+# ===== Camera：相机基类 =====
+class Camera(core.Object3D):
+    near: float
+    far: float
+    projection_matrix: tm.Matrix4
+    matrix_world_inverse: tm.Matrix4
+
+    def __init__(self, near: float = 0.1, far: float = 100.0, name: str = ""):
+        super().__init__(name)
+        self.near = near
+        self.far = far
+        self.projection_matrix = tm.Matrix4()
+        self.matrix_world_inverse = tm.Matrix4()
+
+    # 世界矩阵的逆（视图矩阵）
+    def update_matrix_world(self, parent: tm.Matrix4? = null) -> core.Object3D:
+        super().update_matrix_world(parent)
+        self.matrix_world_inverse.copy(self.matrix_world).invert()
+        return self
+
+    def update_projection_matrix(self):
+        raise NotImplementedError("相机子类必须实现 update_projection_matrix")
+
+    # 视图投影矩阵（P * V）
+    def view_projection_matrix(self) -> tm.Matrix4:
+        return tm.Matrix4().multiply_matrices(self.projection_matrix, self.matrix_world_inverse)
+
+    # 提取当前相机视锥体（用于视锥裁剪）
+    def frustum(self) -> tm.Frustum:
+        return tm.Frustum().set_from_projection_matrix(self.view_projection_matrix())
+
+    # 把世界坐标点投影到 NDC（-1..1）
+    def project(self, point: tm.Vector3) -> tm.Vector3:
+        m = tm.Matrix4().copy(self.projection_matrix).multiply(self.matrix_world_inverse)
+        return point.clone().apply_matrix4(m)
+
+    # 把 NDC 点转回世界坐标
+    def unproject(self, point: tm.Vector3) -> tm.Vector3:
+        m = tm.Matrix4().copy(self.projection_matrix).multiply(self.matrix_world_inverse).invert()
+        return point.clone().apply_matrix4(m)
+
+
+# ===== PerspectiveCamera：透视相机 =====
+class PerspectiveCamera(Camera):
+    fov: float
+    aspect: float
+    zoom: float
+
+    def __init__(self, fov: float = 50.0, aspect: float = 1.0,
+                 near: float = 0.1, far: float = 100.0):
+        super().__init__(near, far, "PerspectiveCamera")
+        self.fov = fov
+        self.aspect = aspect
+        self.zoom = 1.0
+        self.update_projection_matrix()
+
+    def update_projection_matrix(self):
+        # fov 是竖直方向的视场角（度）
+        near = self.near
+        far = self.far
+        top = near * math.tan(math.radians(self.fov) / 2.0) / self.zoom
+        height = 2.0 * top
+        width = self.aspect * height
+        left = -0.5 * width
+        self.projection_matrix.make_perspective(left, left + width, top, top - height, near, far)
+
+
+# ===== OrthographicCamera：正交相机 =====
+class OrthographicCamera(Camera):
+    left: float
+    right: float
+    top: float
+    bottom: float
+    zoom: float
+
+    def __init__(self, left: float = -1.0, right: float = 1.0,
+                 top: float = 1.0, bottom: float = -1.0,
+                 near: float = 0.1, far: float = 100.0):
+        super().__init__(near, far, "OrthographicCamera")
+        self.left = left
+        self.right = right
+        self.top = top
+        self.bottom = bottom
+        self.zoom = 1.0
+        self.update_projection_matrix()
+
+    def update_projection_matrix(self):
+        w = (self.right - self.left) / (2.0 * self.zoom)
+        h = (self.top - self.bottom) / (2.0 * self.zoom)
+        cx = (self.right + self.left) / 2.0
+        cy = (self.top + self.bottom) / 2.0
+        self.projection_matrix.make_orthographic(cx - w, cx + w, cy + h, cy - h, self.near, self.far)
+
+
+# ===== OrbitControls：球坐标轨道相机控制器 =====
+class OrbitControls:
+    camera: Camera
+    target: tm.Vector3
+    radius: float
+    theta: float       # 方位角（绕 Y 轴，弧度）
+    phi: float         # 极角（距 +Y 轴夹角，弧度，限制在 (0.01, pi - 0.01)）
+    min_distance: float
+    max_distance: float
+
+    def __init__(self, camera: Camera, target: tm.Vector3? = null):
+        self.camera = camera
+        self.target = target.clone() if target != null else tm.Vector3()
+        self.min_distance = 0.2
+        self.max_distance = 500.0
+        offset = camera.position.clone().sub(self.target)
+        r = offset.length()
+        if r < 1e-6:
+            r = 5.0
+            self.theta = 0.0
+            self.phi = math.pi / 2.0
+        else:
+            self.radius = r
+            self.theta = math.atan2(offset.x, offset.z)
+            self.phi = math.acos(min(1.0, max(-1.0, offset.y / r)))
+            return
+        self.radius = r
+
+    def orbit(self, delta_theta: float, delta_phi: float) -> OrbitControls:
+        self.theta += delta_theta
+        self.phi = min(math.pi - 0.01, max(0.01, self.phi + delta_phi))
+        return self.update()
+
+    def zoom_by(self, factor: float) -> OrbitControls:
+        self.radius = min(self.max_distance, max(self.min_distance, self.radius * factor))
+        return self.update()
+
+    def pan(self, dx: float, dy: float, dz: float = 0.0) -> OrbitControls:
+        self.target.add(tm.Vector3(dx, dy, dz))
+        return self.update()
+
+    def update(self) -> OrbitControls:
+        sin_phi = math.sin(self.phi)
+        x = self.target.x + self.radius * sin_phi * math.sin(self.theta)
+        y = self.target.y + self.radius * math.cos(self.phi)
+        z = self.target.z + self.radius * sin_phi * math.cos(self.theta)
+        self.camera.position.set(x, y, z)
+        self.camera.look_at(self.target)
+        self.camera.update_matrix_world()
+        return self

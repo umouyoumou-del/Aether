@@ -1,0 +1,198 @@
+# gfx.materials 模块：材质与纹理（支持 Basic / Lambert / Phong / PBR Standard 与 2D 纹理）
+#
+# 材质决定表面如何响应光与如何被栅格化：
+# - MeshBasicMaterial：不受光照，直接显示颜色/纹理
+# - MeshLambertMaterial：漫反射（Lambert 余弦定律）
+# - MeshPhongMaterial：漫反射 + 高光（Blinn-Phong）
+# - MeshStandardMaterial：基于物理的渲染（PBR，Cook-Torrance GGX 微表面模型：metalness / roughness）
+#
+# Texture 支持程序化纹理（棋盘格、渐变、网格）或自定义 RGB 像素数组，支持最近邻与双线性采样。
+# side 常量：FRONT_SIDE=0 只渲染正面；BACK_SIDE=1 只渲染背面；DOUBLE_SIDE=2 两面都渲染。
+
+import math
+import gfx.math as tm
+
+# 渲染面
+const FRONT_SIDE = 0
+const BACK_SIDE = 1
+const DOUBLE_SIDE = 2
+
+# 纹理包裹模式
+const REPEAT_WRAPPING = 0
+const CLAMP_TO_EDGE = 1
+
+
+# ===== Texture：2D 纹理（RGB 0..1 浮点像素） =====
+class Texture:
+    width: int
+    height: int
+    data: list[float]       # 长度 3 * width * height，按行优先存储
+    wrap_s: int
+    wrap_t: int
+    repeat_u: float
+    repeat_v: float
+    bilinear: bool
+
+    def __init__(self, width: int, height: int, data: list[float]? = null):
+        self.width = max(1, width)
+        self.height = max(1, height)
+        if data != null:
+            self.data = data
+        else:
+            self.data = [1.0] * (self.width * self.height * 3)
+        self.wrap_s = REPEAT_WRAPPING
+        self.wrap_t = REPEAT_WRAPPING
+        self.repeat_u = 1.0
+        self.repeat_v = 1.0
+        self.bilinear = true
+
+    def set_repeat(self, u: float, v: float) -> Texture:
+        self.repeat_u = u
+        self.repeat_v = v
+        return self
+
+    def _wrap(self, coord: float, mode: int) -> float:
+        if mode == CLAMP_TO_EDGE:
+            return min(1.0, max(0.0, coord))
+        f = coord - math.floor(coord)
+        if f < 0.0:
+            f += 1.0
+        return f
+
+    def _texel(self, x: int, y: int) -> (float, float, float):
+        cx = min(self.width - 1, max(0, x))
+        cy = min(self.height - 1, max(0, y))
+        idx = (cy * self.width + cx) * 3
+        return (self.data[idx], self.data[idx + 1], self.data[idx + 2])
+
+    # 按 UV (0..1) 采样颜色（支持双线性过滤与最近邻采样）
+    def sample(self, u: float, v: float) -> tm.Color:
+        uu = self._wrap(u * self.repeat_u, self.wrap_s)
+        vv = self._wrap(v * self.repeat_v, self.wrap_t)
+        fx = uu * float(self.width - 1)
+        fy = (1.0 - vv) * float(self.height - 1)
+        if not self.bilinear:
+            r, g, b = self._texel(int(fx + 0.5), int(fy + 0.5))
+            return tm.Color(r, g, b)
+        x0 = int(math.floor(fx))
+        y0 = int(math.floor(fy))
+        x1 = min(self.width - 1, x0 + 1)
+        y1 = min(self.height - 1, y0 + 1)
+        tx = fx - float(x0)
+        ty = fy - float(y0)
+        r00, g00, b00 = self._texel(x0, y0)
+        r10, g10, b10 = self._texel(x1, y0)
+        r01, g01, b01 = self._texel(x0, y1)
+        r11, g11, b11 = self._texel(x1, y1)
+        r0 = r00 + (r10 - r00) * tx
+        g0 = g00 + (g10 - g00) * tx
+        b0 = b00 + (b10 - b00) * tx
+        r1 = r01 + (r11 - r01) * tx
+        g1 = g01 + (g11 - g01) * tx
+        b1 = b01 + (b11 - b01) * tx
+        return tm.Color(r0 + (r1 - r0) * ty, g0 + (g1 - g0) * ty, b0 + (b1 - b0) * ty)
+
+    # 程序化棋盘格纹理（地面、UV 调试常用）
+    static def checkerboard(size: int = 64, squares: int = 8,
+                            color_a: tm.Color? = null, color_b: tm.Color? = null) -> Texture:
+        ca = color_a ?? tm.Color(0.85, 0.85, 0.88)
+        cb = color_b ?? tm.Color(0.22, 0.24, 0.28)
+        data = [0.0] * (size * size * 3)
+        cell = max(1, size // max(1, squares))
+        for y in range(size):
+            for x in range(size):
+                even = ((x // cell) + (y // cell)) % 2 == 0
+                c = ca if even else cb
+                idx = (y * size + x) * 3
+                data[idx] = c.r
+                data[idx + 1] = c.g
+                data[idx + 2] = c.b
+        tex = Texture(size, size, data)
+        tex.bilinear = false
+        return tex
+
+    # 程序化竖直渐变纹理
+    static def gradient(size: int = 64, top: tm.Color? = null, bottom: tm.Color? = null) -> Texture:
+        ct = top ?? tm.Color(0.25, 0.55, 0.95)
+        cb = bottom ?? tm.Color(0.95, 0.65, 0.35)
+        data = [0.0] * (size * size * 3)
+        for y in range(size):
+            t = float(y) / float(max(1, size - 1))
+            r = ct.r + (cb.r - ct.r) * t
+            g = ct.g + (cb.g - ct.g) * t
+            b = ct.b + (cb.b - ct.b) * t
+            for x in range(size):
+                idx = (y * size + x) * 3
+                data[idx] = r
+                data[idx + 1] = g
+                data[idx + 2] = b
+        return Texture(size, size, data)
+
+
+# ===== Material：材质基类 =====
+class Material:
+    color: tm.Color
+    side: int
+    wireframe: bool
+    opacity: float
+    transparent: bool
+    map: Texture?
+
+    def __init__(self):
+        self.color = tm.Color(1.0, 1.0, 1.0)
+        self.side = FRONT_SIDE
+        self.wireframe = false
+        self.opacity = 1.0
+        self.transparent = false
+        self.map = null
+
+    def set_color(self, color: tm.Color) -> Material:
+        self.color = color
+        return self
+
+    def set_map(self, tex: Texture?) -> Material:
+        self.map = tex
+        return self
+
+
+# ===== MeshBasicMaterial：基础材质（不受光照） =====
+class MeshBasicMaterial(Material):
+    def __init__(self):
+        super().__init__()
+
+
+# ===== MeshLambertMaterial：漫反射材质 =====
+class MeshLambertMaterial(Material):
+    emissive: tm.Color
+
+    def __init__(self):
+        super().__init__()
+        self.emissive = tm.Color(0.0, 0.0, 0.0)
+
+
+# ===== MeshPhongMaterial：高光材质（Blinn-Phong） =====
+class MeshPhongMaterial(Material):
+    emissive: tm.Color
+    specular: tm.Color
+    shininess: float
+
+    def __init__(self):
+        super().__init__()
+        self.emissive = tm.Color(0.0, 0.0, 0.0)
+        self.specular = tm.Color(0.5, 0.5, 0.5)
+        self.shininess = 30.0
+
+
+# ===== MeshStandardMaterial：基于物理的 PBR 材质（Cook-Torrance GGX） =====
+class MeshStandardMaterial(Material):
+    emissive: tm.Color
+    metalness: float       # 0.0 = 非金属（塑料/陶瓷），1.0 = 纯金属（金/铜/铬）
+    roughness: float       # 0.04 = 镜面光滑，1.0 = 完全粗糙漫反射
+    ao_intensity: float    # 环境光遮蔽强度（0..1）
+
+    def __init__(self, metalness: float = 0.0, roughness: float = 0.5):
+        super().__init__()
+        self.emissive = tm.Color(0.0, 0.0, 0.0)
+        self.metalness = min(1.0, max(0.0, metalness))
+        self.roughness = min(1.0, max(0.04, roughness))
+        self.ao_intensity = 1.0

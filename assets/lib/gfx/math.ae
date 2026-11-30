@@ -1,0 +1,1332 @@
+# gfx.math 模块：三维数学（向量、矩阵、四元数、欧拉角与颜色）
+#
+# three.js 的 Aether 标准库移植：API 与 three.js 保持一致（方法名换成 snake_case，
+# 例如 three.js 的 multiplyScalar 对应 multiply_scalar），纯 Aether 实现、无外部依赖。
+# 与 three.js 一致，向量/矩阵方法大多返回 self，可以链式调用：
+#
+#     import gfx.math as tm
+#
+#     v = tm.Vector3(1.0, 2.0, 3.0).multiply_scalar(2.0).normalize()
+#     m = tm.Matrix4().make_rotation_y(0.5)
+#     v.apply_matrix4(m)
+
+import math
+
+# 两数是否近似相等（向量比较时使用）
+def _eq(a: float, b: float, eps: float = 1e-6) -> bool:
+    return abs(a - b) < eps
+
+
+# ===== Vector2：二维向量 =====
+class Vector2:
+    x: float
+    y: float
+
+    def __init__(self, x: float = 0.0, y: float = 0.0):
+        self.x = x
+        self.y = y
+
+    def set(self, x: float, y: float) -> Vector2:
+        self.x = x
+        self.y = y
+        return self
+
+    def copy(self, v: Vector2) -> Vector2:
+        self.x = v.x
+        self.y = v.y
+        return self
+
+    def clone(self) -> Vector2:
+        return Vector2(self.x, self.y)
+
+    def add(self, v: Vector2) -> Vector2:
+        self.x += v.x
+        self.y += v.y
+        return self
+
+    def sub(self, v: Vector2) -> Vector2:
+        self.x -= v.x
+        self.y -= v.y
+        return self
+
+    def multiply_scalar(self, s: float) -> Vector2:
+        self.x *= s
+        self.y *= s
+        return self
+
+    def length(self) -> float:
+        return math.sqrt(self.x * self.x + self.y * self.y)
+
+    def normalize(self) -> Vector2:
+        return self.divide_scalar(self.length())
+
+    def divide_scalar(self, s: float) -> Vector2:
+        if s == 0.0:
+            return self.set(0.0, 0.0)
+        return self.multiply_scalar(1.0 / s)
+
+    def dot(self, v: Vector2) -> float:
+        return self.x * v.x + self.y * v.y
+
+    def lerp(self, v: Vector2, alpha: float) -> Vector2:
+        self.x += (v.x - self.x) * alpha
+        self.y += (v.y - self.y) * alpha
+        return self
+
+    def distance_to(self, v: Vector2) -> float:
+        dx = self.x - v.x
+        dy = self.y - v.y
+        return math.sqrt(dx * dx + dy * dy)
+
+    def equals(self, v: Vector2) -> bool:
+        return _eq(self.x, v.x) and _eq(self.y, v.y)
+
+    def __str__(self) -> str:
+        return f"Vector2({self.x}, {self.y})"
+
+
+# ===== Vector3：三维向量（最常用） =====
+class Vector3:
+    x: float
+    y: float
+    z: float
+
+    def __init__(self, x: float = 0.0, y: float = 0.0, z: float = 0.0):
+        self.x = x
+        self.y = y
+        self.z = z
+
+    def set(self, x: float, y: float, z: float) -> Vector3:
+        self.x = x
+        self.y = y
+        self.z = z
+        return self
+
+    def set_x(self, x: float) -> Vector3:
+        self.x = x
+        return self
+
+    def set_y(self, y: float) -> Vector3:
+        self.y = y
+        return self
+
+    def set_z(self, z: float) -> Vector3:
+        self.z = z
+        return self
+
+    def copy(self, v: Vector3) -> Vector3:
+        self.x = v.x
+        self.y = v.y
+        self.z = v.z
+        return self
+
+    def clone(self) -> Vector3:
+        return Vector3(self.x, self.y, self.z)
+
+    def add(self, v: Vector3) -> Vector3:
+        self.x += v.x
+        self.y += v.y
+        self.z += v.z
+        return self
+
+    def add_scaled_vector(self, v: Vector3, s: float) -> Vector3:
+        self.x += v.x * s
+        self.y += v.y * s
+        self.z += v.z * s
+        return self
+
+    def sub(self, v: Vector3) -> Vector3:
+        self.x -= v.x
+        self.y -= v.y
+        self.z -= v.z
+        return self
+
+    def sub_vectors(self, a: Vector3, b: Vector3) -> Vector3:
+        self.x = a.x - b.x
+        self.y = a.y - b.y
+        self.z = a.z - b.z
+        return self
+
+    def multiply_scalar(self, s: float) -> Vector3:
+        self.x *= s
+        self.y *= s
+        self.z *= s
+        return self
+
+    def divide_scalar(self, s: float) -> Vector3:
+        if s == 0.0:
+            return self.set(0.0, 0.0, 0.0)
+        return self.multiply_scalar(1.0 / s)
+
+    def min(self, v: Vector3) -> Vector3:
+        self.x = min(self.x, v.x)
+        self.y = min(self.y, v.y)
+        self.z = min(self.z, v.z)
+        return self
+
+    def max(self, v: Vector3) -> Vector3:
+        self.x = max(self.x, v.x)
+        self.y = max(self.y, v.y)
+        self.z = max(self.z, v.z)
+        return self
+
+    def length(self) -> float:
+        return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+
+    def length_sq(self) -> float:
+        return self.x * self.x + self.y * self.y + self.z * self.z
+
+    def manhattan_length(self) -> float:
+        return abs(self.x) + abs(self.y) + abs(self.z)
+
+    def normalize(self) -> Vector3:
+        return self.divide_scalar(self.length())
+
+    def set_length(self, l: float) -> Vector3:
+        return self.normalize().multiply_scalar(l)
+
+    def dot(self, v: Vector3) -> float:
+        return self.x * v.x + self.y * v.y + self.z * v.z
+
+    def cross(self, v: Vector3) -> Vector3:
+        ax = self.x
+        ay = self.y
+        az = self.z
+        self.x = ay * v.z - az * v.y
+        self.y = az * v.x - ax * v.z
+        self.z = ax * v.y - ay * v.x
+        return self
+
+    def cross_vectors(self, a: Vector3, b: Vector3) -> Vector3:
+        self.x = a.y * b.z - a.z * b.y
+        self.y = a.z * b.x - a.x * b.z
+        self.z = a.x * b.y - a.y * b.x
+        return self
+
+    def angle_to(self, v: Vector3) -> float:
+        denominator = math.sqrt(self.length_sq() * v.length_sq())
+        if denominator == 0.0:
+            return math.pi / 2.0
+        return math.acos(math.clamp(self.dot(v) / denominator, -1.0, 1.0))
+
+    def distance_to(self, v: Vector3) -> float:
+        return math.sqrt(self.distance_to_sq(v))
+
+    def distance_to_sq(self, v: Vector3) -> float:
+        dx = self.x - v.x
+        dy = self.y - v.y
+        dz = self.z - v.z
+        return dx * dx + dy * dy + dz * dz
+
+    def lerp(self, v: Vector3, alpha: float) -> Vector3:
+        self.x += (v.x - self.x) * alpha
+        self.y += (v.y - self.y) * alpha
+        self.z += (v.z - self.z) * alpha
+        return self
+
+    def apply_matrix4(self, m: Matrix4) -> Vector3:
+        e = m.elements
+        x = self.x
+        y = self.y
+        z = self.z
+        w = 1.0 / (e[3] * x + e[7] * y + e[11] * z + e[15])
+        self.x = (e[0] * x + e[4] * y + e[8] * z + e[12]) * w
+        self.y = (e[1] * x + e[5] * y + e[9] * z + e[13]) * w
+        self.z = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w
+        return self
+
+    def apply_quaternion(self, q: Quaternion) -> Vector3:
+        x = self.x
+        y = self.y
+        z = self.z
+        qx = q.x
+        qy = q.y
+        qz = q.z
+        qw = q.w
+        # calculate quat * vector
+        ix = qw * x + qy * z - qz * y
+        iy = qw * y + qz * x - qx * z
+        iz = qw * z + qx * y - qy * x
+        iw = -qx * x - qy * y - qz * z
+        # calculate result * inverse quat
+        self.x = ix * qw + iw * -qx + iy * -qz - iz * -qy
+        self.y = iy * qw + iw * -qy + iz * -qx - ix * -qz
+        self.z = iz * qw + iw * -qz + ix * -qy - iy * -qx
+        return self
+
+    def transform_direction(self, m: Matrix3) -> Vector3:
+        e = m.elements
+        x = self.x
+        y = self.y
+        z = self.z
+        self.x = e[0] * x + e[3] * y + e[6] * z
+        self.y = e[1] * x + e[4] * y + e[7] * z
+        self.z = e[2] * x + e[5] * y + e[8] * z
+        return self.normalize()
+
+    def equals(self, v: Vector3) -> bool:
+        return _eq(self.x, v.x) and _eq(self.y, v.y) and _eq(self.z, v.z)
+
+    def __str__(self) -> str:
+        return f"Vector3({self.x}, {self.y}, {self.z})"
+
+
+# ===== Vector4：四维向量（齐次坐标、裁剪空间） =====
+class Vector4:
+    x: float
+    y: float
+    z: float
+    w: float
+
+    def __init__(self, x: float = 0.0, y: float = 0.0, z: float = 0.0, w: float = 1.0):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.w = w
+
+    def set(self, x: float, y: float, z: float, w: float) -> Vector4:
+        self.x = x
+        self.y = y
+        self.z = z
+        self.w = w
+        return self
+
+    def copy(self, v: Vector4) -> Vector4:
+        self.x = v.x
+        self.y = v.y
+        self.z = v.z
+        self.w = v.w
+        return self
+
+    def clone(self) -> Vector4:
+        return Vector4(self.x, self.y, self.z, self.w)
+
+    def add(self, v: Vector4) -> Vector4:
+        self.x += v.x
+        self.y += v.y
+        self.z += v.z
+        self.w += v.w
+        return self
+
+    def sub(self, v: Vector4) -> Vector4:
+        self.x -= v.x
+        self.y -= v.y
+        self.z -= v.z
+        self.w -= v.w
+        return self
+
+    def multiply_scalar(self, s: float) -> Vector4:
+        self.x *= s
+        self.y *= s
+        self.z *= s
+        self.w *= s
+        return self
+
+    def divide_scalar(self, s: float) -> Vector4:
+        if s == 0.0:
+            return self.set(0.0, 0.0, 0.0, 0.0)
+        return self.multiply_scalar(1.0 / s)
+
+    def dot(self, v: Vector4) -> float:
+        return self.x * v.x + self.y * v.y + self.z * v.z + self.w * v.w
+
+    def length(self) -> float:
+        return math.sqrt(self.dot(self.clone()))
+
+    def normalize(self) -> Vector4:
+        return self.divide_scalar(self.length())
+
+    def lerp(self, v: Vector4, alpha: float) -> Vector4:
+        self.x += (v.x - self.x) * alpha
+        self.y += (v.y - self.y) * alpha
+        self.z += (v.z - self.z) * alpha
+        self.w += (v.w - self.w) * alpha
+        return self
+
+    def equals(self, v: Vector4) -> bool:
+        return _eq(self.x, v.x) and _eq(self.y, v.y) and _eq(self.z, v.z) and _eq(self.w, v.w)
+
+    def __str__(self) -> str:
+        return f"Vector4({self.x}, {self.y}, {self.z}, {self.w})"
+
+
+# ===== Matrix3：3x3 矩阵（法线变换等） =====
+class Matrix3:
+    elements: list[float]
+
+    def __init__(self):
+        self.elements = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+    def set(self, n11: float, n12: float, n13: float, n21: float, n22: float, n23: float,
+            n31: float, n32: float, n33: float) -> Matrix3:
+        e = self.elements
+        e[0] = n11
+        e[1] = n21
+        e[2] = n31
+        e[3] = n12
+        e[4] = n22
+        e[5] = n32
+        e[6] = n13
+        e[7] = n23
+        e[8] = n33
+        return self
+
+    def copy(self, m: Matrix3) -> Matrix3:
+        self.elements = m.elements[:]
+        return self
+
+    def clone(self) -> Matrix3:
+        m = Matrix3()
+        m.elements = self.elements[:]
+        return m
+
+    def identity(self) -> Matrix3:
+        return self.set(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+    def multiply(self, m: Matrix3) -> Matrix3:
+        a = self.elements
+        b = m.elements
+        a11 = a[0]; a12 = a[3]; a13 = a[6]
+        a21 = a[1]; a22 = a[4]; a23 = a[7]
+        a31 = a[2]; a32 = a[5]; a33 = a[8]
+        b11 = b[0]; b12 = b[3]; b13 = b[6]
+        b21 = b[1]; b22 = b[4]; b23 = b[7]
+        b31 = b[2]; b32 = b[5]; b33 = b[8]
+        a[0] = a11 * b11 + a12 * b21 + a13 * b31
+        a[3] = a11 * b12 + a12 * b22 + a13 * b32
+        a[6] = a11 * b13 + a12 * b23 + a13 * b33
+        a[1] = a21 * b11 + a22 * b21 + a23 * b31
+        a[4] = a21 * b12 + a22 * b22 + a23 * b32
+        a[7] = a21 * b13 + a22 * b23 + a23 * b33
+        a[2] = a31 * b11 + a32 * b21 + a33 * b31
+        a[5] = a31 * b12 + a32 * b22 + a33 * b32
+        a[8] = a31 * b13 + a32 * b23 + a33 * b33
+        return self
+
+    def determinant(self) -> float:
+        e = self.elements
+        a = e[0]; b = e[3]; c = e[6]
+        d = e[1]; e2 = e[4]; f = e[7]
+        g = e[2]; h = e[5]; i = e[8]
+        return a * e2 * i - a * f * h - b * d * i + b * f * g + c * d * h - c * e2 * g
+
+    def invert(self) -> Matrix3:
+        e = self.elements
+        n11 = e[0]; n21 = e[1]; n31 = e[2]
+        n12 = e[3]; n22 = e[4]; n32 = e[5]
+        n13 = e[6]; n23 = e[7]; n33 = e[8]
+        t11 = n33 * n22 - n32 * n23
+        t12 = n32 * n13 - n33 * n12
+        t13 = n23 * n12 - n22 * n13
+        det = n11 * t11 + n21 * t12 + n31 * t13
+        if det == 0.0:
+            return self.set(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        det_inv = 1.0 / det
+        e[0] = t11 * det_inv
+        e[1] = (n31 * n23 - n33 * n21) * det_inv
+        e[2] = (n32 * n21 - n31 * n22) * det_inv
+        e[3] = t12 * det_inv
+        e[4] = (n33 * n11 - n31 * n13) * det_inv
+        e[5] = (n31 * n12 - n32 * n11) * det_inv
+        e[6] = t13 * det_inv
+        e[7] = (n21 * n13 - n23 * n11) * det_inv
+        e[8] = (n22 * n11 - n21 * n12) * det_inv
+        return self
+
+    def transpose(self) -> Matrix3:
+        e = self.elements
+        tmp = e[1]; e[1] = e[3]; e[3] = tmp
+        tmp = e[2]; e[2] = e[6]; e[6] = tmp
+        tmp = e[5]; e[5] = e[7]; e[7] = tmp
+        return self
+
+    def get_normal_matrix(self, m: Matrix4) -> Matrix3:
+        return self.set_from_matrix4(m).invert().transpose()
+
+    def set_from_matrix4(self, m: Matrix4) -> Matrix3:
+        me = m.elements
+        return self.set(
+            me[0], me[4], me[8],
+            me[1], me[5], me[9],
+            me[2], me[6], me[10],
+        )
+
+    def __str__(self) -> str:
+        e = self.elements
+        return f"Matrix3({e[0]}, {e[3]}, {e[6]}, {e[1]}, {e[4]}, {e[7]}, {e[2]}, {e[5]}, {e[8]})"
+
+
+# ===== Matrix4：4x4 矩阵（列主序，与 three.js 一致） =====
+class Matrix4:
+    elements: list[float]
+
+    def __init__(self):
+        self.elements = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+
+    def set(self, n11: float, n12: float, n13: float, n14: float,
+            n21: float, n22: float, n23: float, n24: float,
+            n31: float, n32: float, n33: float, n34: float,
+            n41: float, n42: float, n43: float, n44: float) -> Matrix4:
+        e = self.elements
+        e[0] = n11; e[4] = n12; e[8] = n13; e[12] = n14
+        e[1] = n21; e[5] = n22; e[9] = n23; e[13] = n24
+        e[2] = n31; e[6] = n32; e[10] = n33; e[14] = n34
+        e[3] = n41; e[7] = n42; e[11] = n43; e[15] = n44
+        return self
+
+    def identity(self) -> Matrix4:
+        return self.set(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+    def copy(self, m: Matrix4) -> Matrix4:
+        self.elements = m.elements[:]
+        return self
+
+    def clone(self) -> Matrix4:
+        m = Matrix4()
+        m.elements = self.elements[:]
+        return m
+
+    def multiply(self, m: Matrix4) -> Matrix4:
+        return self.multiply_matrices(self, m)
+
+    def premultiply(self, m: Matrix4) -> Matrix4:
+        return self.multiply_matrices(m, self)
+
+    def multiply_matrices(self, a: Matrix4, b: Matrix4) -> Matrix4:
+        ae = a.elements
+        be = b.elements
+        te = self.elements
+        a11 = ae[0]; a12 = ae[4]; a13 = ae[8]; a14 = ae[12]
+        a21 = ae[1]; a22 = ae[5]; a23 = ae[9]; a24 = ae[13]
+        a31 = ae[2]; a32 = ae[6]; a33 = ae[10]; a34 = ae[14]
+        a41 = ae[3]; a42 = ae[7]; a43 = ae[11]; a44 = ae[15]
+        b11 = be[0]; b12 = be[4]; b13 = be[8]; b14 = be[12]
+        b21 = be[1]; b22 = be[5]; b23 = be[9]; b24 = be[13]
+        b31 = be[2]; b32 = be[6]; b33 = be[10]; b34 = be[14]
+        b41 = be[3]; b42 = be[7]; b43 = be[11]; b44 = be[15]
+        te[0] = a11 * b11 + a12 * b21 + a13 * b31 + a14 * b41
+        te[4] = a11 * b12 + a12 * b22 + a13 * b32 + a14 * b42
+        te[8] = a11 * b13 + a12 * b23 + a13 * b33 + a14 * b43
+        te[12] = a11 * b14 + a12 * b24 + a13 * b34 + a14 * b44
+        te[1] = a21 * b11 + a22 * b21 + a23 * b31 + a24 * b41
+        te[5] = a21 * b12 + a22 * b22 + a23 * b32 + a24 * b42
+        te[9] = a21 * b13 + a22 * b23 + a23 * b33 + a24 * b43
+        te[13] = a21 * b14 + a22 * b24 + a23 * b34 + a24 * b44
+        te[2] = a31 * b11 + a32 * b21 + a33 * b31 + a34 * b41
+        te[6] = a31 * b12 + a32 * b22 + a33 * b32 + a34 * b42
+        te[10] = a31 * b13 + a32 * b23 + a33 * b33 + a34 * b43
+        te[14] = a31 * b14 + a32 * b24 + a33 * b34 + a34 * b44
+        te[3] = a41 * b11 + a42 * b21 + a43 * b31 + a44 * b41
+        te[7] = a41 * b12 + a42 * b22 + a43 * b32 + a44 * b42
+        te[11] = a41 * b13 + a42 * b23 + a43 * b33 + a44 * b43
+        te[15] = a41 * b14 + a42 * b24 + a43 * b34 + a44 * b44
+        return self
+
+    def determinant(self) -> float:
+        e = self.elements
+        n11 = e[0]; n12 = e[4]; n13 = e[8]; n14 = e[12]
+        n21 = e[1]; n22 = e[5]; n23 = e[9]; n24 = e[13]
+        n31 = e[2]; n32 = e[6]; n33 = e[10]; n34 = e[14]
+        n41 = e[3]; n42 = e[7]; n43 = e[11]; n44 = e[15]
+        return (
+            n41 * (n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34)
+            - n42 * (n14 * n23 * n31 - n13 * n24 * n31 - n14 * n21 * n33 + n11 * n24 * n33 + n13 * n21 * n34 - n11 * n23 * n34)
+            + n43 * (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34 - n11 * n22 * n34)
+            - n44 * (n13 * n22 * n31 - n12 * n23 * n31 - n13 * n21 * n32 + n11 * n23 * n32 + n12 * n21 * n33 - n11 * n22 * n33)
+        )
+
+    def invert(self) -> Matrix4:
+        # 高斯-若尔当消元：把 (self | I) 化成 (I | inv)，选列主元，数值稳定且不易出错
+        a = self.elements[:]
+        inv = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        for col in range(4):
+            # 选主元
+            pivot_row = col
+            best = abs(a[col * 4 + col])
+            for r in range(col + 1, 4):
+                if abs(a[r * 4 + col]) > best:
+                    best = abs(a[r * 4 + col])
+                    pivot_row = r
+            if best == 0.0:
+                return self.set(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            if pivot_row != col:
+                for k in range(4):
+                    tmp = a[col * 4 + k]
+                    a[col * 4 + k] = a[pivot_row * 4 + k]
+                    a[pivot_row * 4 + k] = tmp
+                    tmp = inv[col * 4 + k]
+                    inv[col * 4 + k] = inv[pivot_row * 4 + k]
+                    inv[pivot_row * 4 + k] = tmp
+            piv = a[col * 4 + col]
+            for k in range(4):
+                a[col * 4 + k] /= piv
+                inv[col * 4 + k] /= piv
+            for r in range(4):
+                if r != col:
+                    factor = a[r * 4 + col]
+                    if factor != 0.0:
+                        for k in range(4):
+                            a[r * 4 + k] -= factor * a[col * 4 + k]
+                            inv[r * 4 + k] -= factor * inv[col * 4 + k]
+        return self.set(
+            inv[0], inv[4], inv[8], inv[12],
+            inv[1], inv[5], inv[9], inv[13],
+            inv[2], inv[6], inv[10], inv[14],
+            inv[3], inv[7], inv[11], inv[15],
+        )
+
+    def transpose(self) -> Matrix4:
+        e = self.elements
+        tmp = e[1]; e[1] = e[4]; e[4] = tmp
+        tmp = e[2]; e[2] = e[8]; e[8] = tmp
+        tmp = e[3]; e[3] = e[12]; e[12] = tmp
+        tmp = e[6]; e[6] = e[9]; e[9] = tmp
+        tmp = e[7]; e[7] = e[13]; e[13] = tmp
+        tmp = e[11]; e[11] = e[14]; e[14] = tmp
+        return self
+
+    def make_translation(self, x: float, y: float, z: float) -> Matrix4:
+        return self.set(1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0)
+
+    def make_scale(self, x: float, y: float, z: float) -> Matrix4:
+        return self.set(x, 0.0, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, 0.0, z, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+    def make_rotation_x(self, theta: float) -> Matrix4:
+        c = math.cos(theta)
+        s = math.sin(theta)
+        return self.set(1.0, 0.0, 0.0, 0.0, 0.0, c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+    def make_rotation_y(self, theta: float) -> Matrix4:
+        c = math.cos(theta)
+        s = math.sin(theta)
+        return self.set(c, 0.0, s, 0.0, 0.0, 1.0, 0.0, 0.0, -s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+    def make_rotation_z(self, theta: float) -> Matrix4:
+        c = math.cos(theta)
+        s = math.sin(theta)
+        return self.set(c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+    def make_rotation_axis(self, axis: Vector3, angle: float) -> Matrix4:
+        c = math.cos(angle)
+        s = math.sin(angle)
+        t = 1.0 - c
+        x = axis.x
+        y = axis.y
+        z = axis.z
+        return self.set(
+            t * x * x + c, t * x * y - s * z, t * x * z + s * y, 0.0,
+            t * x * y + s * z, t * y * y + c, t * y * z - s * x, 0.0,
+            t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        )
+
+    def make_perspective(self, left: float, right: float, top: float, bottom: float,
+                         near: float, far: float) -> Matrix4:
+        x = 2.0 * near / (right - left)
+        y = 2.0 * near / (top - bottom)
+        a = (right + left) / (right - left)
+        b = (top + bottom) / (top - bottom)
+        c = -(far + near) / (far - near)
+        d = -2.0 * far * near / (far - near)
+        return self.set(x, 0.0, a, 0.0, 0.0, y, b, 0.0, 0.0, 0.0, c, d, 0.0, 0.0, -1.0, 0.0)
+
+    def make_orthographic(self, left: float, right: float, top: float, bottom: float,
+                          near: float, far: float) -> Matrix4:
+        w = 1.0 / (right - left)
+        h = 1.0 / (top - bottom)
+        p = 1.0 / (far - near)
+        x = (right + left) * w
+        y = (top + bottom) * h
+        z = far * p
+        return self.set(2.0 * w, 0.0, 0.0, -x, 0.0, 2.0 * h, 0.0, -y, 0.0, 0.0, -2.0 * p, -z, 0.0, 0.0, 0.0, 1.0)
+
+    def make_look_at(self, eye: Vector3, target: Vector3, up: Vector3) -> Matrix4:
+        # 视图矩阵（不修改传入的向量）
+        z = eye.clone().sub(target.clone()).normalize()
+        if z.length_sq() == 0.0:
+            z.z = 1.0
+        x = up.clone().cross(z.clone()).normalize()
+        if x.length_sq() == 0.0:
+            # up 与视线平行：微扰后重算
+            if abs(z.z) < 1e-9:
+                z.z += 1e-9
+            else:
+                z.x += 1e-9
+            z.normalize()
+            x = up.clone().cross(z.clone()).normalize()
+        y = z.clone().cross(x.clone())
+        return self.set(
+            x.x, y.x, z.x, -x.dot(eye),
+            x.y, y.y, z.y, -y.dot(eye),
+            x.z, y.z, z.z, -z.dot(eye),
+            0.0, 0.0, 0.0, 1.0,
+        )
+
+    def compose(self, position: Vector3, quaternion: Quaternion, scale: Vector3) -> Matrix4:
+        x = quaternion.x
+        y = quaternion.y
+        z = quaternion.z
+        w = quaternion.w
+        x2 = x + x; y2 = y + y; z2 = z + z
+        xx = x * x2; xy = x * y2; xz = x * z2
+        yy = y * y2; yz = y * z2; zz = z * z2
+        wx = w * x2; wy = w * y2; wz = w * z2
+        sx = scale.x; sy = scale.y; sz = scale.z
+        return self.set(
+            (1.0 - (yy + zz)) * sx, (xy - wz) * sy, (xz + wy) * sz, position.x,
+            (xy + wz) * sx, (1.0 - (xx + zz)) * sy, (yz - wx) * sz, position.y,
+            (xz - wy) * sx, (yz + wx) * sy, (1.0 - (xx + yy)) * sz, position.z,
+            0.0, 0.0, 0.0, 1.0,
+        )
+
+    def decompose(self, position: Vector3, quaternion: Quaternion, scale: Vector3) -> Matrix4:
+        e = self.elements
+        sx = Vector3(e[0], e[1], e[2]).length()
+        sy = Vector3(e[4], e[5], e[6]).length()
+        sz = Vector3(e[8], e[9], e[10]).length()
+        det = self.determinant()
+        if det < 0.0:
+            sx = -sx
+        position.set(e[12], e[13], e[14])
+        scale.set(sx, sy, sz)
+        # 从旋转部分提取四元数
+        invsx = 1.0 / sx if sx != 0.0 else 0.0
+        invsy = 1.0 / sy if sy != 0.0 else 0.0
+        invsz = 1.0 / sz if sz != 0.0 else 0.0
+        m = Matrix3().set_from_matrix4(self)
+        me = m.elements
+        me[0] *= invsx; me[1] *= invsx; me[2] *= invsx
+        me[3] *= invsy; me[4] *= invsy; me[5] *= invsy
+        me[6] *= invsz; me[7] *= invsz; me[8] *= invsz
+        quaternion.set_from_rotation_matrix(m)
+        return self
+
+    def equals(self, m: Matrix4) -> bool:
+        for i in range(16):
+            if not _eq(self.elements[i], m.elements[i]):
+                return false
+        return true
+
+    def __str__(self) -> str:
+        e = self.elements
+        return f"Matrix4({e[0]}, {e[4]}, {e[8]}, {e[12]}, {e[1]}, {e[5]}, {e[9]}, {e[13]}, {e[2]}, {e[6]}, {e[10]}, {e[14]}, {e[3]}, {e[7]}, {e[11]}, {e[15]})"
+
+
+# ===== Quaternion：四元数 =====
+class Quaternion:
+    x: float
+    y: float
+    z: float
+    w: float
+
+    def __init__(self, x: float = 0.0, y: float = 0.0, z: float = 0.0, w: float = 1.0):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.w = w
+
+    def set(self, x: float, y: float, z: float, w: float) -> Quaternion:
+        self.x = x
+        self.y = y
+        self.z = z
+        self.w = w
+        return self
+
+    def copy(self, q: Quaternion) -> Quaternion:
+        self.x = q.x
+        self.y = q.y
+        self.z = q.z
+        self.w = q.w
+        return self
+
+    def clone(self) -> Quaternion:
+        return Quaternion(self.x, self.y, self.z, self.w)
+
+    def identity(self) -> Quaternion:
+        return self.set(0.0, 0.0, 0.0, 1.0)
+
+    def set_from_axis_angle(self, axis: Vector3, angle: float) -> Quaternion:
+        half = angle / 2.0
+        s = math.sin(half)
+        a = axis.clone().normalize()
+        return self.set(a.x * s, a.y * s, a.z * s, math.cos(half))
+
+    def set_from_euler(self, euler: Euler) -> Quaternion:
+        x = euler.x
+        y = euler.y
+        z = euler.z
+        order = euler.order
+        c1 = math.cos(x / 2.0)
+        c2 = math.cos(y / 2.0)
+        c3 = math.cos(z / 2.0)
+        s1 = math.sin(x / 2.0)
+        s2 = math.sin(y / 2.0)
+        s3 = math.sin(z / 2.0)
+        if order == "XYZ":
+            return self.set(s1*c2*c3 + c1*s2*s3, c1*s2*c3 - s1*c2*s3, c1*c2*s3 + s1*s2*c3, c1*c2*c3 - s1*s2*s3)
+        elif order == "YXZ":
+            return self.set(s1*c2*c3 + c1*s2*s3, c1*s2*c3 - s1*c2*s3, c1*c2*s3 - s1*s2*c3, c1*c2*c3 + s1*s2*s3)
+        elif order == "ZXY":
+            return self.set(s1*c2*c3 - c1*s2*s3, c1*s2*c3 + s1*c2*s3, c1*c2*s3 + s1*s2*c3, c1*c2*c3 - s1*s2*s3)
+        elif order == "ZYX":
+            return self.set(s1*c2*c3 - c1*s2*s3, c1*s2*c3 + s1*c2*s3, c1*c2*s3 - s1*s2*c3, c1*c2*c3 + s1*s2*s3)
+        elif order == "YZX":
+            return self.set(s1*c2*c3 + c1*s2*s3, c1*s2*c3 + s1*c2*s3, c1*c2*s3 - s1*s2*c3, c1*c2*c3 - s1*s2*s3)
+        else:  # XZY
+            return self.set(s1*c2*c3 - c1*s2*s3, c1*s2*c3 - s1*c2*s3, c1*c2*s3 + s1*s2*c3, c1*c2*c3 + s1*s2*s3)
+
+    def set_from_rotation_matrix(self, m: Matrix3) -> Quaternion:
+        e = m.elements
+        m11 = e[0]; m12 = e[3]; m13 = e[6]
+        m21 = e[1]; m22 = e[4]; m23 = e[7]
+        m31 = e[2]; m32 = e[5]; m33 = e[8]
+        trace = m11 + m22 + m33
+        if trace > 0.0:
+            s = 0.5 / math.sqrt(trace + 1.0)
+            return self.set((m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25 / s)
+        elif m11 > m22 and m11 > m33:
+            s = 2.0 * math.sqrt(1.0 + m11 - m22 - m33)
+            return self.set(0.25 * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s)
+        elif m22 > m33:
+            s = 2.0 * math.sqrt(1.0 + m22 - m11 - m33)
+            return self.set((m12 + m21) / s, 0.25 * s, (m23 + m32) / s, (m13 - m31) / s)
+        else:
+            s = 2.0 * math.sqrt(1.0 + m33 - m11 - m22)
+            return self.set((m13 + m31) / s, (m23 + m32) / s, 0.25 * s, (m21 - m12) / s)
+
+    def multiply(self, q: Quaternion) -> Quaternion:
+        return self.multiply_quaternions(self, q)
+
+    def premultiply(self, q: Quaternion) -> Quaternion:
+        return self.multiply_quaternions(q, self)
+
+    def multiply_quaternions(self, a: Quaternion, b: Quaternion) -> Quaternion:
+        qax = a.x; qay = a.y; qaz = a.z; qaw = a.w
+        qbx = b.x; qby = b.y; qbz = b.z; qbw = b.w
+        return self.set(
+            qax * qbw + qaw * qbx + qay * qbz - qaz * qby,
+            qay * qbw + qaw * qby + qaz * qbx - qax * qbz,
+            qaz * qbw + qaw * qbz + qax * qby - qay * qbx,
+            qaw * qbw - qax * qbx - qay * qby - qaz * qbz,
+        )
+
+    def slerp(self, qb: Quaternion, t: float) -> Quaternion:
+        if t == 0.0:
+            return self
+        if t == 1.0:
+            return self.copy(qb)
+        x = self.x; y = self.y; z = self.z; w = self.w
+        cos_half_theta = w * qb.w + x * qb.x + y * qb.y + z * qb.z
+        if cos_half_theta < 0.0:
+            w = -w; x = -x; y = -y; z = -z
+        if cos_half_theta >= 1.0:
+            return self.set(x, y, z, w)
+        sqr_sin_half = 1.0 - cos_half_theta * cos_half_theta
+        if sqr_sin_half <= 1e-12:
+            return self.lerp(qb, t)
+        sin_half = math.sqrt(sqr_sin_half)
+        half_theta = math.atan2(sin_half, cos_half_theta)
+        ratio_a = math.sin((1.0 - t) * half_theta) / sin_half
+        ratio_b = math.sin(t * half_theta) / sin_half
+        return self.set(
+            x * ratio_a + qb.x * ratio_b,
+            y * ratio_a + qb.y * ratio_b,
+            z * ratio_a + qb.z * ratio_b,
+            w * ratio_a + qb.w * ratio_b,
+        )
+
+    def lerp(self, qb: Quaternion, t: float) -> Quaternion:
+        return self.set(
+            self.x + (qb.x - self.x) * t,
+            self.y + (qb.y - self.y) * t,
+            self.z + (qb.z - self.z) * t,
+            self.w + (qb.w - self.w) * t,
+        )
+
+    def length(self) -> float:
+        return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w)
+
+    def normalize(self) -> Quaternion:
+        l = self.length()
+        if l == 0.0:
+            return self.set(0.0, 0.0, 0.0, 1.0)
+        return self.multiply_scalar(1.0 / l)
+
+    def multiply_scalar(self, s: float) -> Quaternion:
+        self.x *= s
+        self.y *= s
+        self.z *= s
+        self.w *= s
+        return self
+
+    def conjugate(self) -> Quaternion:
+        self.x = -self.x
+        self.y = -self.y
+        self.z = -self.z
+        return self
+
+    def invert(self) -> Quaternion:
+        return self.conjugate().normalize()
+
+    def angle_to(self, q: Quaternion) -> float:
+        return 2.0 * math.acos(abs(math.clamp(self.dot(q), -1.0, 1.0)))
+
+    def dot(self, q: Quaternion) -> float:
+        return self.x * q.x + self.y * q.y + self.z * q.z + self.w * q.w
+
+    def equals(self, q: Quaternion) -> bool:
+        return _eq(self.x, q.x) and _eq(self.y, q.y) and _eq(self.z, q.z) and _eq(self.w, q.w)
+
+    def __str__(self) -> str:
+        return f"Quaternion({self.x}, {self.y}, {self.z}, {self.w})"
+
+
+# ===== Euler：欧拉角 =====
+class Euler:
+    x: float
+    y: float
+    z: float
+    order: str
+
+    def __init__(self, x: float = 0.0, y: float = 0.0, z: float = 0.0, order: str = "XYZ"):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.order = order
+
+    def set(self, x: float, y: float, z: float, order: str = "XYZ") -> Euler:
+        self.x = x
+        self.y = y
+        self.z = z
+        self.order = order
+        return self
+
+    def copy(self, e: Euler) -> Euler:
+        self.x = e.x
+        self.y = e.y
+        self.z = e.z
+        self.order = e.order
+        return self
+
+    def clone(self) -> Euler:
+        return Euler(self.x, self.y, self.z, self.order)
+
+    def set_from_quaternion(self, q: Quaternion, order: str = "XYZ") -> Euler:
+        # 由四元数直接构造 3x3 旋转矩阵
+        x2 = q.x + q.x; y2 = q.y + q.y; z2 = q.z + q.z
+        xx = q.x * x2; xy = q.x * y2; xz = q.x * z2
+        yy = q.y * y2; yz = q.y * z2; zz = q.z * z2
+        wx = q.w * x2; wy = q.w * y2; wz = q.w * z2
+        m = Matrix3().set(
+            1.0 - (yy + zz), xy - wz, xz + wy,
+            xy + wz, 1.0 - (xx + zz), yz - wx,
+            xz - wy, yz + wx, 1.0 - (xx + yy),
+        )
+        return self.set_from_rotation_matrix(m, order)
+
+    def set_from_rotation_matrix(self, m: Matrix3, order: str = "XYZ") -> Euler:
+        e = m.elements
+        m11 = e[0]; m12 = e[3]; m13 = e[6]
+        m21 = e[1]; m22 = e[4]; m23 = e[7]
+        m31 = e[2]; m32 = e[5]; m33 = e[8]
+        self.order = order
+        if order == "XYZ":
+            self.y = math.asin(math.clamp(m13, -1.0, 1.0))
+            if abs(m13) < 0.9999999:
+                self.x = math.atan2(-m23, m33)
+                self.z = math.atan2(-m12, m11)
+            else:
+                self.x = math.atan2(m32, m22)
+                self.z = 0.0
+        elif order == "YXZ":
+            self.x = math.asin(math.clamp(-m23, -1.0, 1.0))
+            if abs(m23) < 0.9999999:
+                self.y = math.atan2(m13, m33)
+                self.z = math.atan2(m21, m22)
+            else:
+                self.y = math.atan2(-m31, m11)
+                self.z = 0.0
+        elif order == "ZXY":
+            self.x = math.asin(math.clamp(m32, -1.0, 1.0))
+            if abs(m32) < 0.9999999:
+                self.y = math.atan2(-m31, m33)
+                self.z = math.atan2(-m12, m22)
+            else:
+                self.y = 0.0
+                self.z = math.atan2(m21, m11)
+        elif order == "ZYX":
+            self.y = math.asin(math.clamp(-m31, -1.0, 1.0))
+            if abs(m31) < 0.9999999:
+                self.x = math.atan2(m32, m33)
+                self.z = math.atan2(m21, m11)
+            else:
+                self.x = 0.0
+                self.z = math.atan2(-m12, m22)
+        elif order == "YZX":
+            self.z = math.asin(math.clamp(m21, -1.0, 1.0))
+            if abs(m21) < 0.9999999:
+                self.x = math.atan2(-m32, m22)
+                self.y = math.atan2(-m13, m11)
+            else:
+                self.x = 0.0
+                self.y = math.atan2(m31, m33)
+        else:  # XZY
+            self.z = math.asin(math.clamp(-m12, -1.0, 1.0))
+            if abs(m12) < 0.9999999:
+                self.x = math.atan2(m22, m32)
+                self.y = math.atan2(m13, m33)
+            else:
+                self.x = math.atan2(-m23, m33)
+                self.y = 0.0
+        return self
+
+    def equals(self, e: Euler) -> bool:
+        return _eq(self.x, e.x) and _eq(self.y, e.y) and _eq(self.z, e.z) and self.order == e.order
+
+    def __str__(self) -> str:
+        return f"Euler({self.x}, {self.y}, {self.z}, {self.order})"
+
+
+# ===== Color：颜色（分量 0..1） =====
+class Color:
+    r: float
+    g: float
+    b: float
+
+    def __init__(self, r: float = 1.0, g: float = 1.0, b: float = 1.0):
+        self.r = r
+        self.g = g
+        self.b = b
+
+    # 从 0xRRGGBB 整数构造
+    static def from_hex(hexv: int) -> Color:
+        return Color(
+            float((hexv >> 16) & 0xFF) / 255.0,
+            float((hexv >> 8) & 0xFF) / 255.0,
+            float(hexv & 0xFF) / 255.0,
+        )
+
+    def set_hex(self, hexv: int) -> Color:
+        c = Color.from_hex(hexv)
+        self.r = c.r
+        self.g = c.g
+        self.b = c.b
+        return self
+
+    def set_rgb(self, r: float, g: float, b: float) -> Color:
+        self.r = r
+        self.g = g
+        self.b = b
+        return self
+
+    def copy(self, c: Color) -> Color:
+        self.r = c.r
+        self.g = c.g
+        self.b = c.b
+        return self
+
+    def clone(self) -> Color:
+        return Color(self.r, self.g, self.b)
+
+    def add(self, c: Color) -> Color:
+        self.r += c.r
+        self.g += c.g
+        self.b += c.b
+        return self
+
+    def multiply(self, c: Color) -> Color:
+        self.r *= c.r
+        self.g *= c.g
+        self.b *= c.b
+        return self
+
+    def multiply_scalar(self, s: float) -> Color:
+        self.r *= s
+        self.g *= s
+        self.b *= s
+        return self
+
+    def lerp(self, c: Color, alpha: float) -> Color:
+        self.r += (c.r - self.r) * alpha
+        self.g += (c.g - self.g) * alpha
+        self.b += (c.b - self.b) * alpha
+        return self
+
+    def equals(self, c: Color) -> bool:
+        return _eq(self.r, c.r) and _eq(self.g, c.g) and _eq(self.b, c.b)
+
+    def hex(self) -> int:
+        return int(self.r * 255.0) * 65536 + int(self.g * 255.0) * 256 + int(self.b * 255.0)
+
+    def __str__(self) -> str:
+        return f"Color({self.r:.3f}, {self.g:.3f}, {self.b:.3f})"
+
+
+# 常用颜色（默认参数使用；赋值时记得 clone，避免共享）
+white: Color = Color(1.0, 1.0, 1.0)
+black: Color = Color(0.0, 0.0, 0.0)
+
+
+
+# ===== Box3：轴对齐包围盒（AABB） =====
+class Box3:
+    min_pt: Vector3
+    max_pt: Vector3
+
+    def __init__(self, min_pt: Vector3? = null, max_pt: Vector3? = null):
+        self.min_pt = min_pt.clone() if min_pt != null else Vector3(1e30, 1e30, 1e30)
+        self.max_pt = max_pt.clone() if max_pt != null else Vector3(-1e30, -1e30, -1e30)
+
+    def is_empty(self) -> bool:
+        return self.max_pt.x < self.min_pt.x or self.max_pt.y < self.min_pt.y or self.max_pt.z < self.min_pt.z
+
+    def expand_by_point(self, p: Vector3) -> Box3:
+        self.min_pt.min(p)
+        self.max_pt.max(p)
+        return self
+
+    def center(self) -> Vector3:
+        if self.is_empty():
+            return Vector3()
+        return Vector3(
+            0.5 * (self.min_pt.x + self.max_pt.x),
+            0.5 * (self.min_pt.y + self.max_pt.y),
+            0.5 * (self.min_pt.z + self.max_pt.z),
+        )
+
+    def size(self) -> Vector3:
+        if self.is_empty():
+            return Vector3()
+        return Vector3(
+            self.max_pt.x - self.min_pt.x,
+            self.max_pt.y - self.min_pt.y,
+            self.max_pt.z - self.min_pt.z,
+        )
+
+    def contains_point(self, p: Vector3) -> bool:
+        return (p.x >= self.min_pt.x and p.x <= self.max_pt.x and
+                p.y >= self.min_pt.y and p.y <= self.max_pt.y and
+                p.z >= self.min_pt.z and p.z <= self.max_pt.z)
+
+    def intersects_box(self, b: Box3) -> bool:
+        return (b.max_pt.x >= self.min_pt.x and b.min_pt.x <= self.max_pt.x and
+                b.max_pt.y >= self.min_pt.y and b.min_pt.y <= self.max_pt.y and
+                b.max_pt.z >= self.min_pt.z and b.min_pt.z <= self.max_pt.z)
+
+    # 经由 4x4 矩阵变换后的新世界包围盒
+    def apply_matrix4(self, m: Matrix4) -> Box3:
+        if self.is_empty():
+            return self
+        mn = self.min_pt
+        mx = self.max_pt
+        corners = [
+            Vector3(mn.x, mn.y, mn.z), Vector3(mn.x, mn.y, mx.z),
+            Vector3(mn.x, mx.y, mn.z), Vector3(mn.x, mx.y, mx.z),
+            Vector3(mx.x, mn.y, mn.z), Vector3(mx.x, mn.y, mx.z),
+            Vector3(mx.x, mx.y, mn.z), Vector3(mx.x, mx.y, mx.z),
+        ]
+        self.min_pt = Vector3(1e30, 1e30, 1e30)
+        self.max_pt = Vector3(-1e30, -1e30, -1e30)
+        for c in corners:
+            self.expand_by_point(c.apply_matrix4(m))
+        return self
+
+    def clone(self) -> Box3:
+        return Box3(self.min_pt, self.max_pt)
+
+
+# ===== Sphere：包围球 =====
+class Sphere:
+    center: Vector3
+    radius: float
+
+    def __init__(self, center: Vector3? = null, radius: float = 0.0):
+        self.center = center.clone() if center != null else Vector3()
+        self.radius = radius
+
+    def contains_point(self, p: Vector3) -> bool:
+        return p.distance_to_sq(self.center) <= self.radius * self.radius
+
+    def intersects_sphere(self, s: Sphere) -> bool:
+        rsum = self.radius + s.radius
+        return self.center.distance_to_sq(s.center) <= rsum * rsum
+
+
+# ===== Plane：三维平面（normal · p + constant = 0） =====
+class Plane:
+    normal: Vector3
+    constant: float
+
+    def __init__(self, normal: Vector3? = null, constant: float = 0.0):
+        self.normal = normal.clone() if normal != null else Vector3(1.0, 0.0, 0.0)
+        self.constant = constant
+
+    def normalize(self) -> Plane:
+        l = self.normal.length()
+        if l > 1e-12:
+            inv = 1.0 / l
+            self.normal.multiply_scalar(inv)
+            self.constant *= inv
+        return self
+
+    def distance_to_point(self, p: Vector3) -> float:
+        return self.normal.dot(p) + self.constant
+
+
+# ===== Frustum：六面视锥体（用于场景级视锥剔除） =====
+class Frustum:
+    planes: list[Plane]
+
+    def __init__(self):
+        self.planes = [
+            Plane(), Plane(), Plane(), Plane(), Plane(), Plane(),
+        ]
+
+    # Gribb-Hartmann 方法：直接从 projection * view 矩阵提取 6 个归一化裁剪平面
+    def set_from_projection_matrix(self, m: Matrix4) -> Frustum:
+        e = m.elements
+        # 左、右、下、上、近、远
+        self.planes[0] = Plane(Vector3(e[3] + e[0], e[7] + e[4], e[11] + e[8]), e[15] + e[12]).normalize()
+        self.planes[1] = Plane(Vector3(e[3] - e[0], e[7] - e[4], e[11] - e[8]), e[15] - e[12]).normalize()
+        self.planes[2] = Plane(Vector3(e[3] + e[1], e[7] + e[5], e[11] + e[9]), e[15] + e[13]).normalize()
+        self.planes[3] = Plane(Vector3(e[3] - e[1], e[7] - e[5], e[11] - e[9]), e[15] - e[13]).normalize()
+        self.planes[4] = Plane(Vector3(e[3] + e[2], e[7] + e[6], e[11] + e[10]), e[15] + e[14]).normalize()
+        self.planes[5] = Plane(Vector3(e[3] - e[2], e[7] - e[6], e[11] - e[10]), e[15] - e[14]).normalize()
+        return self
+
+    def intersects_box(self, box: Box3) -> bool:
+        if box.is_empty():
+            return false
+        for pl in self.planes:
+            px = box.max_pt.x if pl.normal.x > 0.0 else box.min_pt.x
+            py = box.max_pt.y if pl.normal.y > 0.0 else box.min_pt.y
+            pz = box.max_pt.z if pl.normal.z > 0.0 else box.min_pt.z
+            if pl.distance_to_point(Vector3(px, py, pz)) < 0.0:
+                return false
+        return true
+
+    def intersects_sphere(self, sphere: Sphere) -> bool:
+        neg_r = -sphere.radius
+        for pl in self.planes:
+            if pl.distance_to_point(sphere.center) < neg_r:
+                return false
+        return true
+
+
+# ===== Ray：三维射线（射线求交与拾取的核心） =====
+class Ray:
+    origin: Vector3
+    direction: Vector3
+
+    def __init__(self, origin: Vector3? = null, direction: Vector3? = null):
+        self.origin = origin.clone() if origin != null else Vector3()
+        self.direction = direction.clone().normalize() if direction != null else Vector3(0.0, 0.0, -1.0)
+
+    def at(self, t: float) -> Vector3:
+        return self.origin.clone().add_scaled_vector(self.direction, t)
+
+    # 射线与包围盒求交（Slab 算法），返回最近交点距离 t（未相交返回 -1.0）
+    def intersect_box(self, box: Box3) -> float:
+        if box.is_empty():
+            return -1.0
+        tmin = -1e30
+        tmax = 1e30
+        ox, oy, oz = self.origin.x, self.origin.y, self.origin.z
+        dx, dy, dz = self.direction.x, self.direction.y, self.direction.z
+        # X 轴
+        if abs(dx) < 1e-12:
+            if ox < box.min_pt.x or ox > box.max_pt.x:
+                return -1.0
+        else:
+            t1 = (box.min_pt.x - ox) / dx
+            t2 = (box.max_pt.x - ox) / dx
+            if t1 > t2:
+                tmp = t1
+                t1 = t2
+                t2 = tmp
+            tmin = max(tmin, t1)
+            tmax = min(tmax, t2)
+            if tmin > tmax:
+                return -1.0
+        # Y 轴
+        if abs(dy) < 1e-12:
+            if oy < box.min_pt.y or oy > box.max_pt.y:
+                return -1.0
+        else:
+            t1 = (box.min_pt.y - oy) / dy
+            t2 = (box.max_pt.y - oy) / dy
+            if t1 > t2:
+                tmp = t1
+                t1 = t2
+                t2 = tmp
+            tmin = max(tmin, t1)
+            tmax = min(tmax, t2)
+            if tmin > tmax:
+                return -1.0
+        # Z 轴
+        if abs(dz) < 1e-12:
+            if oz < box.min_pt.z or oz > box.max_pt.z:
+                return -1.0
+        else:
+            t1 = (box.min_pt.z - oz) / dz
+            t2 = (box.max_pt.z - oz) / dz
+            if t1 > t2:
+                tmp = t1
+                t1 = t2
+                t2 = tmp
+            tmin = max(tmin, t1)
+            tmax = min(tmax, t2)
+            if tmin > tmax:
+                return -1.0
+        if tmax < 0.0:
+            return -1.0
+        return tmin if tmin >= 0.0 else tmax
+
+    # 射线与球体求交，返回最近正距离 t（未相交返回 -1.0）
+    def intersect_sphere(self, sphere: Sphere) -> float:
+        oc = self.origin.clone().sub(sphere.center)
+        b = oc.dot(self.direction)
+        c = oc.dot(oc) - sphere.radius * sphere.radius
+        disc = b * b - c
+        if disc < 0.0:
+            return -1.0
+        sq = math.sqrt(disc)
+        t0 = -b - sq
+        if t0 >= 0.0:
+            return t0
+        t1 = -b + sq
+        if t1 >= 0.0:
+            return t1
+        return -1.0
+
+    # 射线与三角形求交（Möller–Trumbore 算法），返回正距离 t（未相交返回 -1.0）
+    def intersect_triangle(self, a: Vector3, b: Vector3, c: Vector3,
+                           backface_culling: bool = false) -> float:
+        e1 = b.clone().sub(a)
+        e2 = c.clone().sub(a)
+        h = self.direction.clone().cross(e2)
+        det = e1.dot(h)
+        if backface_culling:
+            if det < 1e-9:
+                return -1.0
+        else:
+            if abs(det) < 1e-9:
+                return -1.0
+        inv_det = 1.0 / det
+        s = self.origin.clone().sub(a)
+        u = inv_det * s.dot(h)
+        if u < 0.0 or u > 1.0:
+            return -1.0
+        q = s.clone().cross(e1)
+        v = inv_det * self.direction.dot(q)
+        if v < 0.0 or u + v > 1.0:
+            return -1.0
+        t = inv_det * e2.dot(q)
+        if t > 1e-7:
+            return t
+        return -1.0
