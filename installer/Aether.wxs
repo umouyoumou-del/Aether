@@ -88,6 +88,7 @@
       <File Id="ex_latex_demo" Source="$(sys.SOURCEFILEDIR)..\examples\latex_demo.ae" />
       <File Id="ex_calc_demo" Source="$(sys.SOURCEFILEDIR)..\examples\calc_demo.ae" />
       <File Id="ex_dl_enhanced" Source="$(sys.SOURCEFILEDIR)..\examples\dl_enhanced_demo.ae" />
+      <File Id="ex_mixed_prec" Source="$(sys.SOURCEFILEDIR)..\examples\mixed_precision_demo.ae" />
       <File Id="ex_gfx_demo" Source="$(sys.SOURCEFILEDIR)..\examples\gfx_demo.ae" />
       <File Id="ex_gfx_pbr" Source="$(sys.SOURCEFILEDIR)..\examples\gfx_pbr_demo.ae" />
       <File Id="ex_gfx_test" Source="$(sys.SOURCEFILEDIR)..\examples\gfx_enhanced_test.ae" />

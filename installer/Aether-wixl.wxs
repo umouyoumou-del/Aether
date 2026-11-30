@@ -52,6 +52,7 @@
               <File Id="ex_concurrency" Source="examples/concurrency.ae" />
               <File Id="ex_deep_learning" Source="examples/deep_learning.ae" />
               <File Id="ex_dl_enhanced" Source="examples/dl_enhanced_demo.ae" />
+              <File Id="ex_mixed_prec" Source="examples/mixed_precision_demo.ae" />
               <File Id="ex_generics" Source="examples/generics.ae" />
               <File Id="ex_gfx_demo" Source="examples/gfx_demo.ae" />
               <File Id="ex_gfx_pbr" Source="examples/gfx_pbr_demo.ae" />
