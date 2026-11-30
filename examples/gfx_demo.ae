@@ -1,0 +1,68 @@
+# 用 gfx 标准库（three.js 移植）渲染一个 3D 场景：
+# 立方体（Phong 高光材质）+ 球体（Lambert 漫反射）+ 圆环，输出 BMP 图片与字符画预览
+#
+#     aether run examples/gfx_demo.ae
+import math
+import gfx.math as tm
+import gfx.core as core
+import gfx.cameras as cams
+import gfx.lights as lights
+import gfx.materials as mats
+import gfx.geometries as geo
+import gfx.renderers as rnd
+
+scene = core.Scene()
+scene.set_background(tm.Color(0.05, 0.05, 0.12))
+
+# 灯光：环境光 + 一盏方向光（太阳）+ 一盏暖色点光源
+scene.add(lights.AmbientLight(tm.Color(0.6, 0.7, 1.0), 0.35))
+sun = lights.DirectionalLight(tm.Color(1.0, 0.98, 0.92), 0.9)
+sun.position.set(4.0, 6.0, 5.0)
+scene.add(sun)
+lamp = lights.PointLight(tm.Color(1.0, 0.6, 0.3), 0.8, 12.0, 1.0)
+lamp.position.set(-4.0, 1.0, 3.0)
+scene.add(lamp)
+
+# 立方体：Phong 高光
+phong = mats.MeshPhongMaterial()
+phong.specular = tm.Color(0.7, 0.7, 0.7)
+phong.shininess = 60.0
+box = core.Mesh(geo.BoxGeometry(1.4, 1.4, 1.4), phong)
+box.rotation.set(0.5, 0.8, 0.0)
+scene.add(box)
+
+# 球体：Lambert 漫反射
+lambert = mats.MeshLambertMaterial()
+lambert.color = tm.Color.from_hex(0x4488CC)
+sphere = core.Mesh(geo.SphereGeometry(0.8, 24, 16), lambert)
+sphere.position.set(2.0, 0.0, 0.0)
+scene.add(sphere)
+
+# 圆环：绿色 Basic 材质（不受光照，纯色展示）
+basic = mats.MeshBasicMaterial()
+basic.color = tm.Color.from_hex(0x33AA55)
+torus = core.Mesh(geo.TorusGeometry(0.7, 0.25, 12, 28), basic)
+torus.position.set(-2.2, 0.4, 0.0)
+torus.rotation.set(1.1, 0.0, 0.3)
+scene.add(torus)
+
+# 地面：平面 + Lambert
+ground_mat = mats.MeshLambertMaterial()
+ground_mat.color = tm.Color.from_hex(0x30343C)
+ground = core.Mesh(geo.PlaneGeometry(12.0, 12.0), ground_mat)
+ground.rotation.set(-math.pi / 2.0, 0.0, 0.0)
+ground.position.set(0.0, -1.6, 0.0)
+scene.add(ground)
+
+# 相机：透视，稍微俯视
+cam = cams.PerspectiveCamera(45.0, 4.0 / 3.0, 0.1, 100.0)
+cam.position.set(0.0, 2.2, 7.5)
+cam.look_at(tm.Vector3(0.0, -0.2, 0.0))
+
+# 渲染：160x120 BMP + 字符画预览
+renderer = rnd.SoftwareRenderer(160, 120)
+renderer.render(scene, cam)
+renderer.save("gfx_demo.bmp")
+print("已渲染", renderer.drawn_triangles, "个三角形（剔除", renderer.culled_triangles, "个），保存为 gfx_demo.bmp")
+print()
+print(renderer.to_ascii(64))

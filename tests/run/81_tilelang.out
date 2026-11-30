@@ -1,0 +1,17 @@
+grid: 3 3 9
+block 0: (0, 0, 3, 4)
+block 5: (6, 4, 1, 4)
+gemm: true
+gemm trans_b: true
+linear+gelu: true
+linear none: true
+linear 3D relu: [2, 6, 9] true
+flash attn: [13, 8] true
+flash attn causal: true
+flash attn 3D: [2, 13, 8] true
+attn grad: true 5 8
+kernel gemm: true
+kernel attn: true
+TileLinear: true
+TileAttention: [2, 13, 16] true
+params: 4 2

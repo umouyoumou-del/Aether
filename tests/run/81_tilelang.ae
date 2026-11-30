@@ -1,0 +1,83 @@
+# tilelang 标准库测试：块调度、分块 GEMM、融合线性层与 flash attention
+import math
+import tensor
+import tilelang as tl
+import tensor.nn as nn
+
+tensor.manual_seed(42)
+
+# ===== Grid 块调度 =====
+g = tl.Grid(7, 9, 3, 4)
+print("grid:", g.grid_m, g.grid_n, g.num_blocks())
+print("block 0:", g.block(0))
+print("block 5:", g.block(5))
+
+# ===== 分块 GEMM（对照原生 matmul） =====
+a = tensor.randn(7, 5)
+b = tensor.randn(5, 9)
+print("gemm:", tl.gemm(a, b, 3, 4, 2).allclose(a.matmul(b)))
+w = tensor.randn(9, 5)
+print("gemm trans_b:", tl.gemm(a, w, 3, 4, 2, trans_b=true).allclose(a.matmul(w.transpose(0, 1))))
+
+# ===== 融合线性层 + 激活 =====
+x = tensor.randn(6, 5)
+bias = tensor.randn(9)
+y = tl.linear_act(x, w, bias, "gelu", 4, 3, 2)
+print("linear+gelu:", y.allclose((x.matmul(w.transpose(0, 1)) + bias).gelu()))
+print("linear none:", tl.linear_act(x, w, null, "none", 4, 3, 2).allclose(x.matmul(w.transpose(0, 1))))
+x3 = tensor.randn(2, 6, 5)
+y3 = tl.linear_act(x3, w, bias, "relu", 4, 3, 2)
+print("linear 3D relu:", y3.shape, y3.allclose((x3.matmul(w.transpose(0, 1)) + bias).relu()))
+
+# ===== flash attention（对照朴素 softmax 实现） =====
+q = tensor.randn(13, 8)
+k = tensor.randn(11, 8)
+v = tensor.randn(11, 8)
+scale = 1.0 / math.sqrt(8)
+o = tl.attention(q, k, v, false, null, 4, 3)
+o_ref = (q.matmul(k.transpose(0, 1)) * scale).softmax(-1).matmul(v)
+print("flash attn:", o.shape, o.allclose(o_ref, 1e-4, 1e-4))
+
+q11 = tensor.randn(11, 8)
+o_c = tl.attention(q11, k, v, true, null, 4, 3)
+o_c_ref = (q11.matmul(k.transpose(0, 1)) * scale + tensor.causal_mask(11)).softmax(-1).matmul(v)
+print("flash attn causal:", o_c.allclose(o_c_ref, 1e-4, 1e-4))
+
+q3 = tensor.randn(2, 13, 8)
+k3 = tensor.randn(2, 11, 8)
+v3 = tensor.randn(2, 11, 8)
+o3 = tl.attention(q3, k3, v3, false, null, 4, 3)
+o3_ref = (q3.matmul(k3.transpose(1, 2)) * scale).softmax(-1).matmul(v3)
+print("flash attn 3D:", o3.shape, o3.allclose(o3_ref, 1e-4, 1e-4))
+
+# 梯度回传
+qg = tensor.randn(5, 8).requires_grad_()
+tl.attention(qg, k, v, false, null, 2, 2).sum().backward()
+print("attn grad:", qg.grad != null, qg.grad!.size(0), qg.grad!.size(1))
+
+# ===== Kernel 对象 =====
+kk = tl.Kernel(3, 4, 2)
+print("kernel gemm:", kk.gemm(a, b).allclose(a.matmul(b)))
+print("kernel attn:", kk.attention(q11, k, v, true).allclose(o_c_ref))
+
+# ===== nn 融合层：TileLinear =====
+tl_lin = nn.TileLinear(5, 9, "gelu", true, 4, 3, 2)
+lin = nn.Linear(5, 9)
+with tensor.no_grad():
+    tl_lin.weight.copy_(lin.weight)
+    tl_lin.bias!.copy_(lin.bias!)
+print("TileLinear:", tl_lin(x).allclose(lin(x).gelu()))
+
+# ===== nn 融合层：TileAttention 对照 MultiheadAttention（权重一致） =====
+mha = nn.MultiheadAttention(16, 4, 0.0, true)
+att = nn.TileAttention(16, 4, true, 4, 4)
+with tensor.no_grad():
+    att.qkv.weight.copy_(mha.qkv.weight)
+    att.qkv.bias!.copy_(mha.qkv.bias!)
+    att.proj.weight.copy_(mha.proj.weight)
+    att.proj.bias!.copy_(mha.proj.bias!)
+x4 = tensor.randn(2, 13, 16)
+print("TileAttention:", att(x4).shape, mha.attend(x4, null).allclose(att(x4), 1e-3, 1e-3))
+
+# 参数可被优化器找到
+print("params:", len(att.parameters()), len(tl_lin.parameters()))

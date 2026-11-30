@@ -1,0 +1,99 @@
+# gfx 标准库（three.js 移植）：三维数学、场景图与软件渲染器（three.js 的 Aether 移植）
+import math
+import gfx.math as tm
+import gfx.core as core
+import gfx.cameras as cams
+import gfx.lights as lights
+import gfx.materials as mats
+import gfx.geometries as geo
+import gfx.renderers as rnd
+
+# ===== 向量 =====
+a = tm.Vector3(1.0, 2.0, 3.0)
+b = tm.Vector3(4.0, 5.0, 6.0)
+print(a.clone().add(b), a.dot(b), a.length())
+print(a.clone().cross(b))
+print(a.clone().normalize().length())
+print(a.distance_to(b), a.clone().lerp(b, 0.5))
+
+v2 = tm.Vector2(3.0, 4.0)
+print(v2.length(), v2.normalize(), v2.clone().multiply_scalar(2.0))
+
+v4 = tm.Vector4(1.0, 2.0, 3.0, 4.0)
+print(v4, v4.length())
+
+# ===== 四元数与欧拉角 =====
+q = tm.Quaternion().set_from_axis_angle(tm.Vector3(0.0, 0.0, 1.0), math.pi / 2.0)
+x_axis = tm.Vector3(1.0, 0.0, 0.0).apply_quaternion(q)
+print(x_axis)
+e = tm.Euler().set_from_quaternion(q)
+print(e)
+# euler → 四元数往返
+q2 = tm.Quaternion().set_from_euler(e)
+print(q.angle_to(q2) < 1e-9)
+print(q.slerp(tm.Quaternion(), 0.5).angle_to(q) - (math.pi / 4.0) < 1e-9)
+
+# ===== 矩阵 =====
+m = tm.Matrix4().make_rotation_y(math.pi / 2.0)
+print(tm.Vector3(1.0, 0.0, 0.0).apply_matrix4(m))
+t = tm.Matrix4().compose(tm.Vector3(1.0, 2.0, 3.0), q2, tm.Vector3(2.0, 2.0, 2.0))
+p = tm.Vector3()
+qq = tm.Quaternion()
+sc = tm.Vector3()
+t.decompose(p, qq, sc)
+print(p, qq.angle_to(q2) < 1e-9, sc)
+inv = t.clone().invert()
+chk = tm.Vector3(0.5, 0.25, -1.0).apply_matrix4(t).apply_matrix4(inv)
+print(abs(chk.x - 0.5) < 1e-9, abs(chk.y - 0.25) < 1e-9, abs(chk.z + 1.0) < 1e-9)
+look = tm.Matrix4().make_look_at(tm.Vector3(0.0, 0.0, 5.0), tm.Vector3(0.0, 0.0, 0.0), tm.Vector3(0.0, 1.0, 0.0))
+print(tm.Vector3(0.0, 0.0, 0.0).apply_matrix4(look))
+
+# ===== 颜色 =====
+c = tm.Color.from_hex(0xFF8000)
+print(c, c.hex())
+print(c.clone().lerp(tm.Color(0.0, 0.0, 1.0), 0.5))
+
+# ===== 几何体 =====
+box = geo.BoxGeometry(1.0, 1.0, 1.0)
+print(box.vertex_count(), box.index_count(), box.attributes["normal"].data[0:3])
+plane = geo.PlaneGeometry(2.0, 2.0, 2, 2)
+print(plane.vertex_count(), plane.index_count())
+sphere = geo.SphereGeometry(1.0, 8, 4)
+print(sphere.vertex_count(), sphere.index_count())
+cyl = geo.CylinderGeometry(0.5, 0.5, 2.0, 8)
+print(cyl.vertex_count(), cyl.index_count())
+cone = geo.ConeGeometry(1.0, 2.0, 8)
+print(cone.vertex_count())
+torus = geo.TorusGeometry(1.0, 0.3, 8, 12)
+print(torus.vertex_count(), torus.index_count())
+
+# ===== 场景图 =====
+scene = core.Scene()
+scene.set_background(tm.Color(0.05, 0.05, 0.1))
+scene.add(lights.AmbientLight(tm.Color(1.0, 1.0, 1.0), 0.4))
+sun = lights.DirectionalLight(tm.Color(1.0, 1.0, 1.0), 0.9)
+sun.position.set(3.0, 4.0, 5.0)
+scene.add(sun)
+box_mesh = core.Mesh(box, mats.MeshPhongMaterial())
+box_mesh.rotation.set(0.5, 0.8, 0.0)
+scene.add(box_mesh)
+sphere_mesh = core.Mesh(sphere, mats.MeshLambertMaterial())
+sphere_mesh.position.set(1.6, 0.0, 0.0)
+scene.add(sphere_mesh)
+print(len(scene.collect_meshes()), sun.direction())
+print(tm.Vector3(0.0, 0.0, 5.0).distance_to(tm.Vector3(2.0, 0.0, 5.0)) > 0)
+
+# ===== 相机 =====
+cam = cams.PerspectiveCamera(50.0, 1.0, 0.1, 100.0)
+cam.position.set(0.0, 0.6, 5.0)
+cam.look_at(tm.Vector3(0.0, 0.0, 0.0))
+ndc = cam.project(tm.Vector3(0.0, 0.0, -10.0))
+print(abs(ndc.x) < 1e-9, abs(ndc.y) < 1e-9, ndc.z)
+ortho = cams.OrthographicCamera(-2.0, 2.0, 2.0, -2.0, 0.1, 100.0)
+print(ortho.projection_matrix.elements[0])
+
+# ===== 软件渲染 =====
+r = rnd.SoftwareRenderer(48, 48)
+r.render(scene, cam)
+print(r.drawn_triangles > 0, r.culled_triangles > 0)
+print(r.to_ascii(24))
