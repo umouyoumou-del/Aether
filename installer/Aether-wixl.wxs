@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="Aether 0.5.0"
+           Manufacturer="Aether contributors"
+           Version="0.5.0"
+           UpgradeCode="{B8F3C2A1-5D47-4E9B-9A31-7C2E8F5D6401}"
+           Language="1033">
+
+    <Package InstallerVersion="405"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Description="Aether 0.5.0 Compiler, Stdlib, Deep Learning and 3D Graphics" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Aether is already installed." />
+    <Media Id="1" Cabinet="aether.cab" EmbedCab="yes" />
+
+    <Property Id="ARPHELPLINK" Value="https://github.com/umouyoumou-del/Aether" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/umouyoumou-del/Aether" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="Aether">
+          <Directory Id="BinFolder" Name="bin">
+            <Component Id="AetherExecutable" Guid="{8D6C3E12-4F5A-4B21-9E11-1C2D3E4F5A01}" Win64="yes">
+              <File Id="aether_exe" Source="bin/aether.exe" KeyPath="yes" />
+            </Component>
+          </Directory>
+
+          <Component Id="RootDocuments" Guid="{5611EDC1-03B2-587B-9710-3ACC18CD0ECA}" Win64="yes">
+            <File Id="readme_md" Source="README.md" KeyPath="yes" />
+            <File Id="license_file" Source="LICENSE" />
+          </Component>
+
+          <Directory Id="DocsFolder" Name="docs">
+            <Component Id="DocumentationFiles" Guid="{2ECCF9AC-B2A0-5249-92BF-F08635B8CA88}" Win64="yes">
+              <File Id="doc_impl" Name="impl.md" Source="docs/实现原理.md" KeyPath="yes" />
+              <File Id="doc_stdlib" Name="stdlib.md" Source="docs/标准库.md" />
+              <File Id="doc_dl" Name="deep_learning.md" Source="docs/深度学习.md" />
+              <File Id="doc_ref" Name="language_ref.md" Source="docs/语言参考.md" />
+              <File Id="doc_math" Name="math_lib.md" Source="docs/数学库.md" />
+              <File Id="doc_logo" Source="docs/aether_logo_emblem.jpg" />
+            </Component>
+          </Directory>
+
+          <Directory Id="ExamplesFolder" Name="examples">
+            <Component Id="ExampleFiles" Guid="{136E24CC-F260-5361-B368-7DFFEB5C2904}" Win64="yes">
+              <File Id="ex_hello" Source="examples/hello.ae" KeyPath="yes" />
+              <File Id="ex_bank" Source="examples/bank.ae" />
+              <File Id="ex_calculator" Source="examples/calculator.ae" />
+              <File Id="ex_cnn" Source="examples/cnn.ae" />
+              <File Id="ex_concurrency" Source="examples/concurrency.ae" />
+              <File Id="ex_deep_learning" Source="examples/deep_learning.ae" />
+              <File Id="ex_dl_enhanced" Source="examples/dl_enhanced_demo.ae" />
+              <File Id="ex_generics" Source="examples/generics.ae" />
+              <File Id="ex_gfx_demo" Source="examples/gfx_demo.ae" />
+              <File Id="ex_gfx_pbr" Source="examples/gfx_pbr_demo.ae" />
+              <File Id="ex_gfx_test" Source="examples/gfx_enhanced_test.ae" />
+              <File Id="ex_gpt" Source="examples/gpt.ae" />
+              <File Id="ex_life" Source="examples/life.ae" />
+              <File Id="ex_linq" Source="examples/linq.ae" />
+              <File Id="ex_mandelbrot" Source="examples/mandelbrot.ae" />
+              <File Id="ex_null_safety" Source="examples/null_safety.ae" />
+              <File Id="ex_shapes" Source="examples/shapes.ae" />
+              <File Id="ex_testing" Source="examples/testing.ae" />
+              <File Id="ex_todo" Source="examples/todo.ae" />
+              <File Id="ex_web" Source="examples/web.ae" />
+              <File Id="ex_wordfreq" Source="examples/wordfreq.ae" />
+              <File Id="ex_codegen_demo" Source="examples/codegen_demo.ae" />
+              <File Id="ex_latex_demo" Source="examples/latex_demo.ae" />
+              <File Id="ex_calc_demo" Source="examples/calc_demo.ae" />
+            </Component>
+            <Directory Id="MiniJevFolder" Name="minijev">
+              <Component Id="MiniJevFiles" Guid="{2F196099-3925-549C-93ED-AFB7CD9FB5CC}" Win64="yes">
+                <File Id="mj_readme" Source="examples/minijev/README.md" KeyPath="yes" />
+                <File Id="mj_data" Source="examples/minijev/data.ae" />
+                <File Id="mj_demo" Source="examples/minijev/demo.ae" />
+                <File Id="mj_main" Source="examples/minijev/minijev.ae" />
+                <File Id="mj_qwen_demo" Source="examples/minijev/qwen_demo.ae" />
+                <File Id="mj_qwen_model" Source="examples/minijev/qwen_model.ae" />
+                <File Id="mj_qwen_server" Source="examples/minijev/qwen_server.ae" />
+                <File Id="mj_qwen_tokenizer" Source="examples/minijev/qwen_tokenizer.ae" />
+                <File Id="mj_qwen_train" Source="examples/minijev/qwen_train.ae" />
+                <File Id="mj_qwenjev" Source="examples/minijev/qwenjev.ae" />
+                <File Id="mj_train" Source="examples/minijev/train.ae" />
+              </Component>
+            </Directory>
+          </Directory>
+
+          <Directory Id="EditorsFolder" Name="editors">
+            <Directory Id="VSCodeFolder" Name="vscode">
+              <Component Id="VSCodeFiles" Guid="{89D13C04-FEF8-5B21-ADF2-2E1CCB6C7462}" Win64="yes">
+                <File Id="vscode_readme" Source="editors/vscode/README.md" KeyPath="yes" />
+                <File Id="vscode_extension" Source="editors/vscode/extension.js" />
+                <File Id="vscode_config" Source="editors/vscode/language-configuration.json" />
+                <File Id="vscode_package" Source="editors/vscode/package.json" />
+              </Component>
+              <Directory Id="SyntaxesFolder" Name="syntaxes">
+                <Component Id="VSCodeSyntaxFiles" Guid="{7A42D9E1-2C83-4F90-8E11-5B6C7D8E9F02}" Win64="yes">
+                  <File Id="vscode_grammar" Source="editors/vscode/syntaxes/aether.tmLanguage.json" KeyPath="yes" />
+                </Component>
+              </Directory>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AetherMenuFolder" Name="Aether">
+          <Component Id="StartMenuShortcuts" Guid="{3E91F0B4-7D22-4C8A-A612-9F0E1D2C3B03}" Win64="yes">
+            <Shortcut Id="AetherReplShortcut"
+                      Name="Aether REPL"
+                      Description="Aether Interactive REPL"
+                      Target="[BinFolder]aether.exe"
+                      Arguments="repl"
+                      WorkingDirectory="BinFolder" />
+            <Shortcut Id="UninstallShortcut"
+                      Name="Uninstall Aether"
+                      Target="[System64Folder]msiexec.exe"
+                      Arguments="/x [ProductCode]" />
+            <RegistryValue Root="HKCU" Key="Software\Aether\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveAetherMenu" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Complete" Title="Aether" Description="Aether 0.5.0 Compiler, Docs and Examples" Level="1">
+      <ComponentRef Id="AetherExecutable" />
+      <ComponentRef Id="RootDocuments" />
+      <ComponentRef Id="DocumentationFiles" />
+      <ComponentRef Id="ExampleFiles" />
+      <ComponentRef Id="MiniJevFiles" />
+      <ComponentRef Id="VSCodeFiles" />
+      <ComponentRef Id="VSCodeSyntaxFiles" />
+      <ComponentRef Id="StartMenuShortcuts" />
+    </Feature>
+  </Product>
+</Wix>

@@ -24,13 +24,17 @@ const usage = `Aether %s —— 融合 Python、C++、Go、Java、C# 优点的�
   aether test  <文件.ae>             运行文件中的 test "..." 测试块
   aether emit  <文件.ae>             显示生成的 Go 代码
   aether repl                        交互模式
+  aether install <链接> [--as <名>]  从 Git 链接安装第三方库（如 github/test/test.git）
+  aether list                        列出已安装的第三方库
+  aether uninstall <包名>            卸载已安装的第三方库
   aether lsp                         语言服务器（供编辑器使用）
   aether version                     显示版本
   aether help                        显示本帮助
 
 环境变量：
   AETHER_CACHE   构建缓存目录（默认在用户缓存目录下）
-  AETHER_VERBOSE 设为 1 时显示编译耗时
+  AETHER_VERBOSE  设为 1 时显示编译耗时
+  AETHER_PACKAGES 第三方库安装目录（默认 ~/.aether/packages）
 `
 
 func main() {
@@ -53,6 +57,12 @@ func main() {
 		os.Exit(cmdEmit(args))
 	case "repl":
 		os.Exit(cmdRepl(args))
+	case "install":
+		os.Exit(cmdInstall(args))
+	case "uninstall", "remove":
+		os.Exit(cmdUninstall(args))
+	case "list", "pkgs":
+		os.Exit(cmdListPkgs())
 	case "lsp":
 		os.Exit(cmdLSP(args))
 	case "version", "--version", "-v":

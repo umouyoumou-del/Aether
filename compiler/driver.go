@@ -17,7 +17,21 @@ import (
 )
 
 // Version 是编译器版本。
-const Version = "0.3.0"
+const Version = "0.5.0"
+
+// PackagesDir 返回已安装的第三方 Aether 库目录（默认 ~/.aether/packages，可用 AETHER_PACKAGES 或 AETHER_HOME 覆盖）。
+func PackagesDir() string {
+	if d := os.Getenv("AETHER_PACKAGES"); d != "" {
+		return d
+	}
+	if h := os.Getenv("AETHER_HOME"); h != "" {
+		return filepath.Join(h, "packages")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".aether", "packages")
+	}
+	return filepath.Join(os.TempDir(), "aether-packages")
+}
 
 // Program 是加载并检查后的程序。
 type Program struct {
@@ -154,6 +168,42 @@ func (ld *loader) resolve(from *Module, is *ImportStmt) *Module {
 			m := ld.parse(abs, disp, src, name)
 			ld.byKey[abs] = m
 			return m
+		}
+	}
+	// 查找已安装的第三方库（~/.aether/packages）
+	if pkgRoot := PackagesDir(); pkgRoot != "" && len(is.Path) > 0 {
+		pkg := is.Path[0]
+		var cands []string
+		cands = append(cands, filepath.Join(pkgRoot, rel))
+		if len(is.Path) == 1 {
+			cands = append(cands,
+				filepath.Join(pkgRoot, pkg, pkg+".ae"),
+				filepath.Join(pkgRoot, pkg, "init.ae"),
+				filepath.Join(pkgRoot, pkg, "src", pkg+".ae"),
+				filepath.Join(pkgRoot, pkg, "lib", pkg+".ae"),
+			)
+		} else {
+			sub := filepath.Join(is.Path[1:]...) + ".ae"
+			cands = append(cands,
+				filepath.Join(pkgRoot, pkg, "src", sub),
+				filepath.Join(pkgRoot, pkg, "lib", sub),
+			)
+		}
+		for _, p := range cands {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				abs, _ := filepath.Abs(p)
+				if m, ok := ld.byKey[abs]; ok {
+					return m
+				}
+				src, err := os.ReadFile(abs)
+				if err != nil {
+					ld.diag.Errorf(is.Pos, "无法读取第三方模块 %s：%v", name, err)
+					return nil
+				}
+				m := ld.parse(abs, abs, src, name)
+				ld.byKey[abs] = m
+				return m
+			}
 		}
 	}
 	if m := ld.loadStd(name, is.Pos); m != nil {

@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Aether (五行)"
            Manufacturer="Aether contributors"
-           Version="0.4.0"
+           Version="0.5.0"
            UpgradeCode="{B8F3C2A1-5D47-4E9B-9A31-7C2E8F5D6401}"
            Scope="perMachine"
            Language="2052">
@@ -63,6 +63,7 @@
       <File Id="doc_dl" Source="$(sys.SOURCEFILEDIR)..\docs\深度学习.md" />
       <File Id="doc_ref" Source="$(sys.SOURCEFILEDIR)..\docs\语言参考.md" />
       <File Id="doc_math" Source="$(sys.SOURCEFILEDIR)..\docs\数学库.md" />
+      <File Id="doc_logo" Source="$(sys.SOURCEFILEDIR)..\docs\aether_logo_emblem.jpg" />
     </Component>
 
     <Component Id="ExampleFiles" Guid="{136E24CC-F260-5361-B368-7DFFEB5C2904}" Directory="ExamplesFolder">
@@ -86,6 +87,10 @@
       <File Id="ex_codegen_demo" Source="$(sys.SOURCEFILEDIR)..\examples\codegen_demo.ae" />
       <File Id="ex_latex_demo" Source="$(sys.SOURCEFILEDIR)..\examples\latex_demo.ae" />
       <File Id="ex_calc_demo" Source="$(sys.SOURCEFILEDIR)..\examples\calc_demo.ae" />
+      <File Id="ex_dl_enhanced" Source="$(sys.SOURCEFILEDIR)..\examples\dl_enhanced_demo.ae" />
+      <File Id="ex_gfx_demo" Source="$(sys.SOURCEFILEDIR)..\examples\gfx_demo.ae" />
+      <File Id="ex_gfx_pbr" Source="$(sys.SOURCEFILEDIR)..\examples\gfx_pbr_demo.ae" />
+      <File Id="ex_gfx_test" Source="$(sys.SOURCEFILEDIR)..\examples\gfx_enhanced_test.ae" />
     </Component>
 
     <Component Id="MiniJevFiles" Guid="{2F196099-3925-549C-93ED-AFB7CD9FB5CC}" Directory="MiniJevFolder">

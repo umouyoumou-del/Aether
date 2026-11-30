@@ -67,7 +67,7 @@ Aether 把 `.ae` 源码翻译成 Go，再由 Go 编译为原生程序。
 
 ### Windows（PowerShell）
 
-**方式一：MSI 安装包（推荐）**——下载 Release 中的 `Aether-0.4.0-x64.msi`，双击安装。
+**方式一：MSI 安装包（推荐）**——下载 Release 中的 `Aether-0.5.0-x64.msi`，双击安装。
 它会把编译器装到 `Program Files\Aether`、自动加入系统 PATH、并创建开始菜单快捷方式。
 安装后打开任意终端即可使用 `aether run hello.ae`（编译程序仍需本机有 Go 工具链）。
 
@@ -104,6 +104,8 @@ sh install.sh --add-to-path   # 同时把 bin 加入 PATH（写入 ~/.bashrc）
 | `aether test 文件.ae` | 运行文件中的 `test "名字":` 测试块 |
 | `aether emit 文件.ae` | 查看生成的 Go 代码 |
 | `aether repl` | 交互模式：输入表达式立即看到结果 |
+| `aether install <链接> [--as <包名>]` | 从 Git 链接安装第三方库（如 `aether install github/test/test.git`） |
+| `aether list` / `aether uninstall <包名>` | 列出或卸载已安装的第三方库（默认目录 `~/.aether/packages`） |
 | `aether lsp` | 语言服务器（供 VS Code 等编辑器使用） |
 
 ## 特性
