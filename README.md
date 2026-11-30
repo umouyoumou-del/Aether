@@ -12,6 +12,7 @@
 
 [![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go)](https://go.dev/dl/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/umouyoumou-del/Aether)](https://github.com/umouyoumou-del/Aether/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](https://github.com/umouyoumou-del/Aether)
 [![Stars](https://img.shields.io/github/stars/umouyoumou-del/Aether?style=social)](https://github.com/umouyoumou-del/Aether/stargazers)
 
@@ -396,6 +397,20 @@ rng = random.Random(1234)
 print(rng.randint(1, 10))                         # 与 CPython 同种子结果相同
 os.read_text("README.md", encoding="utf-8-sig")  # 严格 UTF-8，自动去 BOM
 ```
+
+### 第三方库包管理（0.5.0 新增）
+
+使用 `aether install` 可以直接通过 Git 链接或简写安装 Aether 第三方库到 `~/.aether/packages`（可用环境变量 `AETHER_PACKAGES` 自定义目录），编译器会在 `import` 时自动查找：
+
+```sh
+aether install github/test/test.git            # 自动展开为 https://github.com/test/test.git
+aether install user/mylib@v1.0.0               # 指定分支或标签
+aether install https://github.com/user/pkg.git --as mypkg
+aether list                                    # 查看已安装的第三方库
+aether uninstall test                          # 卸载第三方库
+```
+
+安装后即可直接在 `.ae` 代码中 `import test` 使用。
 
 ## 深度学习
 
