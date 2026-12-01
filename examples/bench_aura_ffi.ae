@@ -1,0 +1,46 @@
+import tensor
+import time
+
+def main():
+    print("AURA available:", tensor.aura_available())
+    print("AURA info:", tensor.aura_info())
+
+    # 1. Linear (128x1024 @ 1024x1024^T -> hits zero-copy aura_gemm_f32)
+    x = tensor.randn(128, 1024)
+    w = tensor.randn(1024, 1024)
+    y0 = tensor.linear(x, w)
+    t0 = time.now()
+    iters = 20
+    i = 0
+    while i < iters:
+        y = tensor.linear(x, w)
+        i = i + 1
+    dt_mm = (time.now() - t0) / iters * 1000.0
+    gflops = (2.0 * 128.0 * 1024.0 * 1024.0) / (dt_mm * 1e6)
+    print("Linear 128x1024x1024:", dt_mm, "ms |", gflops, "GFLOPS")
+
+    # 2. Softmax (64x4096 -> hits zero-copy aura_softmax_f32)
+    sx = tensor.randn(64, 4096)
+    s0 = sx.softmax(-1)
+    t1 = time.now()
+    i = 0
+    while i < iters:
+        sy = sx.softmax(-1)
+        i = i + 1
+    dt_sm = (time.now() - t1) / iters * 1000.0
+    print("Softmax 64x4096:", dt_sm, "ms")
+
+    # 3. SDPA GQA FlashAttention (16x8x64, kv=256x2x64 -> hits zero-copy aura_sdpa_f32)
+    q = tensor.randn(16, 8, 64)
+    k = tensor.randn(256, 2, 64)
+    v = tensor.randn(256, 2, 64)
+    a0 = tensor.aura_sdpa(q, k, v, true)
+    t2 = time.now()
+    i = 0
+    while i < iters:
+        ao = tensor.aura_sdpa(q, k, v, true)
+        i = i + 1
+    dt_sdpa = (time.now() - t2) / iters * 1000.0
+    print("SDPA GQA (16x256, H=8/2, D=64):", dt_sdpa, "ms")
+
+main()

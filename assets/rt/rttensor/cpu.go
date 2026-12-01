@@ -4,6 +4,8 @@ import (
 	"math"
 	"runtime"
 	"sync"
+
+	"aether/assets/rt/rtaura"
 	"unsafe"
 )
 
@@ -474,6 +476,12 @@ func (*cpuBackend) reduce(op int, x, out, idx *storage, outer, dim, inner int) {
 
 func (*cpuBackend) matmul(a, b, c *storage, batch, m, k, n int, ta, tb bool, sa, sb int) {
 	as, bs, cs := a.cpu, b.cpu, c.cpu
+	if !ta && tb && m*n*k >= 4096 && rtaura.Available() {
+		for bi := 0; bi < batch; bi++ {
+			rtaura.GemmF32(as[bi*sa:], bs[bi*sb:], cs[bi*m*n:], m, n, k)
+		}
+		return
+	}
 	if haveSIMD && m*n*k >= 4096 {
 		matmulSIMD(as, bs, cs, batch, m, k, n, ta, tb, sa, sb)
 		return
@@ -535,6 +543,11 @@ func transposeBatches(x []float32, batch, stride, rows, cols int) []float32 {
 
 func (*cpuBackend) softmax(x, y *storage, rows, cols int, log bool) {
 	xs, ys := x.cpu, y.cpu
+	if !log && rows*cols >= 256 && rtaura.Available() {
+		if rtaura.SoftmaxF32(xs, ys, rows, cols) {
+			return
+		}
+	}
 	parallelFor(rows, 64, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			row := xs[r*cols : r*cols+cols]

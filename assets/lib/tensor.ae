@@ -314,3 +314,10 @@ def log_softmax(x: Tensor, dim: int = -1) -> Tensor:
 @go("rttensor.LoadSafetensorsWithDType") def load_safetensors(path: str, names: list[str]? = null, dtype: str? = null) -> dict[str, Tensor]
 # 只读取文件头：每个张量的形状
 @go("rttensor.SafetensorsShapes") def safetensors_shapes(path: str) -> dict[str, list[int]]
+
+# ===== AURA 原生 C/C++ 多指令集 CPU 算子库 FFI（零拷贝直调 libaura.so） =====
+@go("rttensor.AuraAvailable") def aura_available() -> bool
+@go("rttensor.AuraInfo") def aura_info() -> str
+@go("rttensor.AuraSetThreads") def aura_set_threads(n: int) -> int
+@go("rttensor.AuraSiLUMul") def aura_silu_mul(gate: Tensor, up: Tensor) -> Tensor
+@go("rttensor.AuraSDPA") def aura_sdpa(q: Tensor, k: Tensor, v: Tensor, causal: bool = true) -> Tensor
