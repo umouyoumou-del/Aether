@@ -1,0 +1,37 @@
+// Aether-CPU: Unified Multi-Core CPU Operator Standard Library
+//
+// Exposes the unified LLM/ML CPU operator interface (matching cpuops/aether_cpuops.h)
+// directly to Aether programs via `import cpuops`.
+
+@go("*rtcpu.Q8Matrix")
+class Q8Matrix {}
+
+@go("rtcpu.Info")
+def info() -> str
+
+@go("rtcpu.SetThreads")
+def set_threads(n: int) -> int
+
+@go("rtcpu.Threads")
+def threads() -> int
+
+@go("rtcpu.Gemm")
+def gemm(a: list[float], b: list[float], m: int, n: int, k: int) -> list[float]
+
+@go("rtcpu.RMSNorm")
+def rmsnorm(x: list[float], weight: list[float], rows: int, dim: int, eps: float = 1e-6) -> list[float]
+
+@go("rtcpu.SiLUMul")
+def silu_mul(gate: list[float], up: list[float]) -> list[float]
+
+@go("rtcpu.Softmax")
+def softmax(x: list[float], rows: int, cols: int) -> list[float]
+
+@go("rtcpu.RoPE")
+def rope(x: list[float], cos_tab: list[float], sin_tab: list[float], tokens: int, heads: int, head_dim: int) -> list[float]
+
+@go("rtcpu.QuantizeQ8")
+def quantize_q8(src: list[float], rows: int, cols: int) -> Q8Matrix
+
+@go("rtcpu.GemvQ8")
+def gemv_q8(w: Q8Matrix, x: list[float], tokens: int) -> list[float]

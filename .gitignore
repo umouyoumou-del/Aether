@@ -4,3 +4,6 @@
 /installer/.wix/
 /installer/*.msi
 /installer/*.wixpdb
+
+cpuops/libaether_cpuops.*
+cpuops/bench_cpuops

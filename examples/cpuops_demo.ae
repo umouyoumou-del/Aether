@@ -1,0 +1,24 @@
+import cpuops
+
+def main() {
+    print("Backend:", cpuops.info())
+    cpuops.set_threads(4)
+
+    // 2x32 input @ 4x32 weight^T -> 2x4 output
+    a: list[float] = []
+    b: list[float] = []
+    for i in range(64) {
+        a.append(float(i % 7) * 0.1)
+    }
+    for i in range(128) {
+        b.append(float((i * 3) % 11) * 0.05)
+    }
+
+    c_fp = cpuops.gemm(a, b, 2, 4, 32)
+    q_w = cpuops.quantize_q8(b, 4, 32)
+    c_q8 = cpuops.gemv_q8(q_w, a, 2)
+    probs = cpuops.softmax(c_q8, 2, 4)
+
+    print("FP32 GEMM[0]:", c_fp[0], "Q8_0 GEMV[0]:", c_q8[0])
+    print("Softmax row0[0]:", probs[0])
+}
