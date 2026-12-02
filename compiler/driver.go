@@ -17,7 +17,7 @@ import (
 )
 
 // Version 是编译器版本。
-const Version = "0.5.0"
+const Version = "0.5.1"
 
 // PackagesDir 返回已安装的第三方 Aether 库目录（默认 ~/.aether/packages，可用 AETHER_PACKAGES 或 AETHER_HOME 覆盖）。
 func PackagesDir() string {

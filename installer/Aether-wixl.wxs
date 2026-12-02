@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*"
-           Name="Aether 0.5.0"
+           Name="Aether 0.5.1"
            Manufacturer="Aether contributors"
-           Version="0.5.0"
+           Version="0.5.1"
            UpgradeCode="{B8F3C2A1-5D47-4E9B-9A31-7C2E8F5D6401}"
            Language="1033">
 
     <Package InstallerVersion="405"
              Compressed="yes"
              InstallScope="perMachine"
-             Description="Aether 0.5.0 Compiler, Stdlib, Deep Learning and 3D Graphics" />
+             Description="Aether 0.5.1 Compiler, Stdlib, Deep Learning and 3D Graphics" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of Aether is already installed." />
     <Media Id="1" Cabinet="aether.cab" EmbedCab="yes" />
@@ -70,6 +70,7 @@
               <File Id="ex_codegen_demo" Source="examples/codegen_demo.ae" />
               <File Id="ex_latex_demo" Source="examples/latex_demo.ae" />
               <File Id="ex_calc_demo" Source="examples/calc_demo.ae" />
+              <File Id="ex_aura_ffi" Source="examples/bench_aura_ffi.ae" />
             </Component>
             <Directory Id="MiniJevFolder" Name="minijev">
               <Component Id="MiniJevFiles" Guid="{2F196099-3925-549C-93ED-AFB7CD9FB5CC}" Win64="yes">
@@ -126,7 +127,7 @@
       </Directory>
     </Directory>
 
-    <Feature Id="Complete" Title="Aether" Description="Aether 0.5.0 Compiler, Docs and Examples" Level="1">
+    <Feature Id="Complete" Title="Aether" Description="Aether 0.5.1 Compiler, Docs and Examples" Level="1">
       <ComponentRef Id="AetherExecutable" />
       <ComponentRef Id="RootDocuments" />
       <ComponentRef Id="DocumentationFiles" />
